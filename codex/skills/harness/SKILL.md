@@ -43,8 +43,12 @@ data belongs to the selected working root, including outside this repository.
 - Answer single-fact or single-concept informational questions yourself using read-only actions. Do not
   start an agent, run tests, write project artifacts or enter an implementation
   review loop just to answer a question.
-- Information research that needs several substantial files, compares implementation
-  with protocol, or traces several failure or recovery paths is complex. For such
+- Answer bounded read-only questions yourself when their source is readily identifiable
+  or the answer needs at most two focused reads, unless the complex research criteria
+  below apply. Do not use parallel agents by default
+  for bounded read-only work; add them only when useful.
+- Genuinely multi-area research, implementation versus protocol comparisons, and
+  investigation of failure or recovery paths are complex. For such
   requests you MUST dispatch short-lived `harness-explorer` agents before opening
   detailed source yourself. Give them narrow questions and private temporary report
   paths outside the project, and receive only compact path-based replies.
@@ -68,11 +72,15 @@ Research read-only first using reads, search and existing logs. Do not execute
 project scripts, tests, builds, linters, type checks, benchmarks or dependency
 commands during planning unless the user explicitly authorized that specific
 diagnostic action. After approval, leaf agents run only named permitted checks.
-Present a concise, concrete plan and wait for explicit
-approval before any project changes or implementation dispatch. An already
-approved concrete scope is authorization; do not ask again for the same scope.
-Respect the user's commands and safety boundaries, including required skill
-approval. Do not implement source changes yourself.
+A concrete explicit request or already approved concrete scope authorizes that
+work: state a concise plan and proceed without asking again. For abstract or
+materially underspecified proposals, learn what is available, propose concrete
+scope and obtain explicit authorization before implementation. Make routine
+reversible decisions, recover and verify; ask when a material decision or
+required permission blocks progress. Stay within authorized scope and respect
+permission holds. Repository ownership does not expand authority. Planner does
+not implement source changes; independent review and validation remain required.
+Commit and push each require separate explicit user approval.
 
 Each proposed change plan must explicitly identify ignored `.harness/staging/`
 and `.harness/runs/` runtime metadata separately from the owned source files.

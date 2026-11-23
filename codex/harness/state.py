@@ -524,6 +524,127 @@ def checkpoint(root: Path, args: argparse.Namespace) -> RunState:
         return state
 
 
+class Ineligible(StateError):
+    """The approved plan needs Explorer decomposition."""
+
+
+def handoff(root: Path, plan: str) -> tuple[str, list[str], dict[str, str]]:
+    headings = re.findall(r"(?m)^## Single-task handoff\s*$", plan)
+    if len(headings) != 1:
+        raise Ineligible("expected exactly one single-task handoff")
+    section = re.split(r"(?m)^## Single-task handoff\s*$", plan, maxsplit=1)[1]
+    section = re.split(r"(?m)^## ", section, maxsplit=1)[0]
+    names = ("Task ID", "Owned paths", "Dependencies", "Scope", "Acceptance checks",
+             "Permitted commands", "Constraints", "Run-relative artifacts")
+    fields: dict[str, str] = {}
+    for line in section.splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(r"(?:- )?([^:]+):\s*(.*?)\s*", line)
+        if not match or match.group(1) not in names or match.group(1) in fields or not match.group(2):
+            raise Ineligible("malformed or ambiguous handoff")
+        fields[match.group(1)] = match.group(2)
+    if set(fields) != set(names) or fields["Dependencies"].lower() != "none":
+        raise Ineligible("incomplete handoff or dependencies")
+    task = fields["Task ID"]
+    if not RUN_ID.fullmatch(task):
+        raise Ineligible("invalid task ID")
+    paths = [value.strip().strip("`") for value in fields["Owned paths"].split(",")]
+    if not paths or len(paths) > 128 or len(set(paths)) != len(paths):
+        raise Ineligible("invalid owned paths")
+    for value in paths:
+        if not value or value != Path(value).as_posix() or value.startswith("./"):
+            raise StateError("unsafe owned path")
+        relative = Path(value)
+        if relative.is_absolute() or any(part in {".", ".."} for part in value.split("/")):
+            raise StateError("unsafe owned path")
+        path = root / relative
+        for ancestor in (path, *path.parents):
+            if ancestor == root:
+                break
+            if ancestor.is_symlink():
+                raise StateError("owned path cannot contain a symlink")
+        if not path.is_file():
+            raise Ineligible("owned path is not an existing file")
+        _, normalized = checked_path(root, value)
+        fingerprint(root, normalized)
+        result = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--full-name", "-z", "--error-unmatch",
+             "--", f":(top,literal){normalized}"],
+            capture_output=True, check=False, timeout=10,
+        )
+        if result.returncode == 1:
+            raise Ineligible("owned path is not tracked")
+        if result.returncode != 0:
+            raise StateError("cannot verify tracked owned path")
+        if result.stdout != os.fsencode(normalized) + b"\0":
+            raise Ineligible("owned path does not exactly match a tracked file")
+    return task, paths, fields
+
+
+def materialize(root: Path, args: argparse.Namespace) -> dict[str, object]:
+    run = run_path(root, args.run)
+    with locked(run, exclusive=True):
+        state = load_state(run, args.run)
+        if state["revision"] != args.expect_revision:
+            raise StateError("stale revision")
+        if state["status"] != "approved" or state["iteration"] != 0:
+            raise StateError("materialize requires an approved initial revision")
+        assert_integrity(root, run, state)
+        task, paths, fields = handoff(root, (run / "plan.md").read_text(encoding="utf-8"))
+        brief = f"tasks/{task}/brief.md"
+        index = {"tasks": [{"id": task, "brief": brief, "owned_paths": paths, "dependencies": []}]}
+        data = {"tasks/index.json": (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode(),
+                brief: ("# Task " + task + "\n\n" + "\n".join(
+                    f"## {key}\n\n{fields[key]}\n" for key in
+                    ("Scope", "Acceptance checks", "Permitted commands", "Constraints", "Run-relative artifacts")) +
+                    "\n## Owned paths\n\n" + fields["Owned paths"] + "\n\n## Dependencies\n\nnone\n").encode()}
+        created: list[Path] = []
+        directories: list[Path] = []
+        try:
+            for relative, content in data.items():
+                target = run / relative
+                for directory in (run / "tasks", target.parent):
+                    if directory == run or directory in directories:
+                        continue
+                    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+                        raise StateError("artifact directory is unsafe")
+                    if not directory.exists():
+                        directory.mkdir(mode=0o700)
+                        directories.append(directory)
+                checked_path(run, relative)
+                if target.is_symlink() or (target.exists() and (not target.is_file() or target.read_bytes() != content)):
+                    raise StateError("conflicting artifact")
+            for relative, content in data.items():
+                target = run / relative
+                if not target.exists():
+                    with target.open("xb") as output:
+                        created.append(target)
+                        output.write(content)
+                        output.flush()
+                        os.fsync(output.fileno())
+            add_artifacts(run, state, list(data), new_only=True)
+            state["iteration"] += 1
+            state["revision"] += 1
+            state["status"] = "implementing"
+            state["summary"] = "Materialized approved single-task handoff"
+            atomic_json(run / "state.json", state)
+        except Exception:
+            # Retain published artifacts if state replacement succeeded before an I/O error.
+            published = load_state(run, args.run)["revision"] != args.expect_revision
+            if not published:
+                for target in reversed(created):
+                    target.unlink(missing_ok=True)
+                for directory in reversed(directories):
+                    try:
+                        directory.rmdir()
+                    except OSError:
+                        pass
+            raise
+        return compact(state) | {"index_path": f".harness/runs/{args.run}/tasks/index.json",
+                                 "brief_path": f".harness/runs/{args.run}/{brief}"}
+
+
 def resume(root: Path, args: argparse.Namespace) -> RunState:
     approval = require_text(args.approval, "resume approval")
     run = run_path(root, args.run)
@@ -600,6 +721,9 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--root", help="working root; defaults to Git root or current directory")
     commands = result.add_subparsers(dest="command", required=True)
     commands.add_parser("prepare")
+    materialize_parser = commands.add_parser("materialize")
+    materialize_parser.add_argument("run")
+    materialize_parser.add_argument("--expect-revision", type=int, required=True)
     init = commands.add_parser("init")
     init.add_argument("run")
     init.add_argument("--plan", required=True)
@@ -631,6 +755,8 @@ def main() -> int:
         root = working_root(args.root)
         if args.command == "prepare":
             output: object = prepare(root)
+        elif args.command == "materialize":
+            output = materialize(root, args)
         elif args.command == "init":
             output = compact(initialize(root, args))
         elif args.command == "show":
@@ -649,6 +775,9 @@ def main() -> int:
             output = fingerprints(root, args.paths)
         print(json.dumps(output, ensure_ascii=False, sort_keys=True))
         return 0
+    except Ineligible as error:
+        print(f"ineligible: {error}", file=sys.stderr)
+        return 2
     except (StateError, OSError, ValueError) as error:
         print(f"state: {error}", file=sys.stderr)
         return 1

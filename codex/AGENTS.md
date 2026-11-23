@@ -8,8 +8,12 @@
 - Avoid the em dash character; use a colon, comma, parentheses or a rewrite.
 - Text intended for colleagues: at most five lines, warm tone, lead with the link
   or location, no advice unless requested. Expand only when asked.
-- Plan before non-trivial edits. Explain design decisions and tradeoffs, clarify
-  material ambiguity, and identify missing required inputs before dependent work.
+- Own explicitly requested or already approved scoped work through completion: state
+  a concise plan for non-trivial edits, make routine reversible choices, recover
+  from setbacks and verify the result. Ask when a material decision or required
+  permission blocks progress. For abstract or materially underspecified proposals,
+  learn what is available, propose concrete scope and obtain explicit authorization.
+  Stay within approved scope and retain required permission holds.
 - Automate authorized steps around passwords, OAuth and GUI login; leave the user
   one short list of steps that require their participation.
   For new credentials, prepare a protected handoff before generation; do not rely
@@ -80,8 +84,8 @@
   where no justfile exists, and report a missing verification command honestly.
 - Preserve configured commit signing. Use explicit file pathspecs, never stage
   unrelated changes. Prefer small, reviewable commits and trunk-based work.
-- Complete authorized changes by committing after required checks and review pass;
-  push without asking again when authorized, following project branch rules.
+- Commit and push only with separate explicit user approval for each action, after
+  required checks and review pass, following project branch rules.
   Check CI when present. Never force-push or
   rewrite history unless explicitly requested.
 - Check fresh git status and recent commits before planning commit scope.

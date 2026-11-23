@@ -1,8 +1,7 @@
 # Agent roles
 
 The main agent plans and coordinates; scoped implementers write code and
-independent reviewers check it. Roles are workflow responsibilities, independent
-of a particular product or model. Runtime configuration owns model selection.
+independent reviewers check it. Runtime configuration owns model selection.
 
 PLANNER must:
 
@@ -76,11 +75,12 @@ to edit:
 2. State current behavior in one or two sentences.
 3. Write the plan to `plans/<task-name>.md` (or `PLAN.md` if `plans/` is
    missing). Reference exact paths, state what must not change, bound scope.
-4. No OK wait: start the `/feature` cycle on the plan right away.
+4. When the harness router is active, follow its routing and approved scope;
+   otherwise start the `/feature` cycle on the plan right away.
 
 # Review after implementation
 
-Review the implementer's diff before approving, in this order:
+Review the implementer's diff before approving:
 
 1. Followed the plan; changes minimal and scoped.
 2. Scope creep: unrelated files, renames, reformatting.
@@ -90,13 +90,13 @@ Review the implementer's diff before approving, in this order:
    `karabiner/.../automatic_backups/`).
 6. Security: no secrets, tokens, machine-specific URLs, or weakened validation.
 
-Prioritize blocking issues. Suggest minimal fixes; no broad refactors unless
-necessary.
+Prioritize blocking issues and minimal fixes; avoid unnecessary broad refactors.
 
 # `/feature` in this repo
 
-Every non-trivial task runs the installed `feature` workflow, explicitly invoked
-or not, with no OK wait. Use its available runtime adapter. Overrides here:
+When the harness router is active, follow it, including independent review and
+validation. Otherwise every non-trivial task runs the installed `feature`
+workflow with no OK wait, using its runtime adapter and these overrides:
 
 - Plan: the skill's sections plus Edge cases (macOS vs Linux, missing tools,
   dirty worktree, first run); edits under ~15 lines total make one task.
@@ -176,20 +176,22 @@ Rules:
 - Never store or print secrets, tokens, credentials, or machine-specific URLs.
 - Never run `install.sh`, `chsh`, `stow`, `brew install`, or destructive `rm`
   commands without explicit confirmation.
-- Commit and push every finished change without asking (Conventional
-  Commits, explicit pathspecs). Never force-push or rewrite history unless
-  explicitly asked.
+- When the harness router is active, commit and push each require separate
+  explicit user approval. Otherwise commit and push finished changes without
+  asking (Conventional Commits, explicit pathspecs). Never force-push or rewrite
+  history unless explicitly asked.
 - Never hand-edit `nvim/lazy-lock.json` or Karabiner `automatic_backups/`.
-- Preserve existing dirty worktree changes: if target files are dirty, plan a
-  baseline commit of only those files (explicit pathspec), then the task as
-  one revertable commit; unrelated dirty/untracked files stay out of both.
+- Preserve existing dirty worktree changes. If target files are dirty, plan a
+  scoped baseline commit, then the task as one revertable commit; unrelated
+  dirty/untracked files stay out. The harness router requires separate explicit
+  approval before any baseline commit.
 - Back up live configs outside the repo using their existing private backup convention.
 - Prefer small, scoped changes over broad refactoring.
 
 # Documentation gaps
 
 - No architecture, testing, local-development, or agent-workflow docs.
-- No documented reload/validation for Karabiner, Starship, Yazi, or lazy.nvim lock updates.
+- No reload/validation docs for Karabiner, Starship, Yazi, or lazy.nvim lock updates.
 
 # Maintaining this file
 

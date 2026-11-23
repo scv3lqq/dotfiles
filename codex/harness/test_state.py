@@ -472,5 +472,140 @@ class PortableStateTests(unittest.TestCase):
         self.assertFalse((target / ".harness").exists())
 
 
+
+class MaterializeTests(StateTests):
+    def setUp(self) -> None:
+        super().setUp()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(["git", "-C", str(self.root), "add", "source.txt"], check=True)
+
+    def plan(self, owned: str = "source.txt", extra: str = "") -> None:
+        text = ("## Single-task handoff\n"
+                "- Task ID: sample\n"
+                f"- Owned paths: {owned}\n"
+                "- Dependencies: none\n"
+                "- Scope: implement safely\n"
+                "- Acceptance checks: verify behavior\n"
+                "- Permitted commands: none\n"
+                "- Constraints: preserve files\n"
+                "- Run-relative artifacts: tasks/sample/round-1/implementation.json\n"
+                + extra)
+        (self.root / "plan.md").write_text(text, encoding="utf-8")
+
+    def invoke(self, revision: int = 0) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, "-B", str(SCRIPT), "materialize", "one",
+                               "--expect-revision", str(revision)], cwd=self.root,
+                              capture_output=True, text=True, check=False)
+
+    def test_materialize_and_stale(self) -> None:
+        self.plan(); self.init()
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = self.detail()
+        self.assertEqual((state["status"], state["revision"], state["iteration"]),
+                         ("implementing", 1, 1))
+        self.assertEqual(set(state["artifacts"]), {"tasks/index.json", "tasks/sample/brief.md"})
+        run = self.root / ".harness/runs/one"
+        index = json.loads((run / "tasks/index.json").read_text(encoding="utf-8"))
+        self.assertEqual(index, {"tasks": [{"id": "sample", "brief": "tasks/sample/brief.md",
+                                           "owned_paths": ["source.txt"], "dependencies": []}]})
+        brief = (run / "tasks/sample/brief.md").read_text(encoding="utf-8")
+        self.assertEqual(brief, "# Task sample\n\n"
+                         "## Scope\n\nimplement safely\n\n"
+                         "## Acceptance checks\n\nverify behavior\n\n"
+                         "## Permitted commands\n\nnone\n\n"
+                         "## Constraints\n\npreserve files\n\n"
+                         "## Run-relative artifacts\n\ntasks/sample/round-1/implementation.json\n\n"
+                         "## Owned paths\n\nsource.txt\n\n## Dependencies\n\nnone\n")
+        self.assertNotEqual(self.invoke().returncode, 0)
+        before = {path.relative_to(run): path.read_bytes() for path in run.rglob("*") if path.is_file()}
+        current_revision = self.invoke(revision=1)
+        self.assertEqual(current_revision.returncode, 1)
+        self.assertIn("requires an approved initial revision", current_revision.stderr)
+        self.assertEqual({path.relative_to(run): path.read_bytes() for path in run.rglob("*") if path.is_file()}, before)
+
+    def test_fallback_no_writes(self) -> None:
+        self.plan(owned="untracked.txt"); self.init()
+        run = self.root / ".harness/runs/one"
+        before = (run / "state.json").read_bytes()
+        result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual((run / "state.json").read_bytes(), before)
+        self.assertFalse((run / "tasks").exists())
+
+    def test_untracked_wildcard_name_does_not_match_tracked_file(self) -> None:
+        (self.root / "source*.txt").write_text("untracked", encoding="utf-8")
+        self.plan(owned="source*.txt"); self.init()
+        run = self.root / ".harness/runs/one"
+        before = (run / "state.json").read_bytes()
+        result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertTrue(result.stderr.startswith("ineligible:"))
+        self.assertEqual((run / "state.json").read_bytes(), before)
+        self.assertFalse((run / "tasks").exists())
+
+    def test_unsafe_and_integrity_fail_without_fallback(self) -> None:
+        self.plan(owned="../escape"); self.init()
+        run = self.root / ".harness/runs/one"
+        before = {path.relative_to(run): path.read_bytes() for path in run.rglob("*") if path.is_file()}
+        self.assertEqual(self.invoke().returncode, 1)
+        self.assertEqual({path.relative_to(run): path.read_bytes() for path in run.rglob("*") if path.is_file()}, before)
+        self.assertFalse((run / "tasks").exists())
+        (run / "plan.md").write_text("tampered")
+        tampered = {path.relative_to(run): path.read_bytes() for path in run.rglob("*") if path.is_file()}
+        self.assertEqual(self.invoke().returncode, 1)
+        self.assertEqual({path.relative_to(run): path.read_bytes() for path in run.rglob("*") if path.is_file()}, tampered)
+        self.assertFalse((run / "tasks").exists())
+
+    def test_duplicate_handoff_is_fallback(self) -> None:
+        self.plan(extra="\n## Single-task handoff\n- Task ID: other\n"); self.init()
+        self.assertEqual(self.invoke().returncode, 2)
+
+
+
+    def test_collision_and_identical_retry(self) -> None:
+        self.plan(); self.init()
+        run = self.root / ".harness/runs/one"
+        (run / "tasks").mkdir()
+        (run / "tasks/index.json").write_text("collision")
+        before = (run / "state.json").read_bytes()
+        self.assertEqual(self.invoke().returncode, 1)
+        self.assertEqual((run / "state.json").read_bytes(), before)
+        (run / "tasks/index.json").unlink()
+        self.assertEqual(self.invoke().returncode, 0)
+        index = (run / "tasks/index.json").read_bytes()
+        brief = (run / "tasks/sample/brief.md").read_bytes()
+        state = json.loads(before)
+        (run / "state.json").write_text(json.dumps(state))
+        self.assertEqual(self.invoke().returncode, 0)
+        self.assertEqual((run / "tasks/index.json").read_bytes(), index)
+        self.assertEqual((run / "tasks/sample/brief.md").read_bytes(), brief)
+
+    def test_concurrent_calls_only_one_succeeds(self) -> None:
+        self.plan(); self.init()
+        command = [sys.executable, "-B", str(SCRIPT), "materialize", "one", "--expect-revision", "0"]
+        first = subprocess.Popen(command, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        second = subprocess.Popen(command, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        first.communicate(); second.communicate()
+        self.assertEqual(sorted([first.returncode, second.returncode]), [0, 1])
+        self.assertEqual(self.detail()["revision"], 1)
+
+    def test_symlink_and_malformed_fields(self) -> None:
+        (self.root / "link").symlink_to("source.txt")
+        self.plan(owned="link"); self.init()
+        self.assertEqual(self.invoke().returncode, 1)
+        self.assertFalse((self.root / ".harness/runs/one/tasks").exists())
+
+    def test_unexecuted_commands_and_ambiguous_field(self) -> None:
+        self.plan(); plan = self.root / "plan.md"
+        plan.write_text(plan.read_text().replace("Permitted commands: none", "Permitted commands: touch executed"))
+        self.init(); self.assertEqual(self.invoke().returncode, 0)
+        self.assertFalse((self.root / "executed").exists())
+        self.plan(extra="- Scope: duplicate\n")
+        self.call("init", "two", "--plan", "plan.md", "--approval", "approved")
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "materialize", "two", "--expect-revision", "0"], cwd=self.root, capture_output=True)
+        self.assertEqual(result.returncode, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
