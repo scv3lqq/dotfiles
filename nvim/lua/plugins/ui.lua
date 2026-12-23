@@ -4,7 +4,7 @@ return {
         dependencies = { "nvim-tree/nvim-web-devicons" },
         opts = {
             options = {
-                theme = "ayu",
+                theme = "gruvbox-material",
                 component_separators = { left = "", right = "" },
                 section_separators = { left = "", right = "" },
             },

@@ -248,11 +248,14 @@ Run [`just check`](#verifying-config-changes) before committing.
 
 1. Open a new terminal (macOS) or reconnect (Linux) so zsh is the login shell.
 2. tmux plugins: start `tmux`, press `Ctrl+a`, then `Shift+i`.
-3. Neovim: start `nvim`. lazy.nvim installs the plugins at the commits pinned
-   in `nvim/lazy-lock.json`, nvim-treesitter compiles its parsers, Mason
-   installs gopls, basedpyright, ruff, lua_ls and yamlls (only on an
-   interactive start, not with `--headless`), and go.nvim installs its Go
-   tools. The first start takes several minutes.
+3. Neovim: start `nvim`. lazy.nvim installs the plugins pinned in
+   `nvim/lazy-lock.json`, nvim-treesitter compiles its parsers and go.nvim
+   installs its Go tools. On interactive startup, Mason sets up gopls,
+   basedpyright, ruff, lua_ls, yamlls and dockerls. The first start takes
+   several minutes.
+   - Mason also installs dockerfmt, Hadolint and Prettier. Saving a Dockerfile
+     runs dockerfmt and saving a JSON file runs Prettier. Hadolint checks
+     Dockerfiles when you open or save them.
    - If nvim stops at "Press ENTER or type command to continue" during the
      first start, press Enter: the installs wait until you do.
    - The bootstrap in `nvim/init.lua` clones lazy.nvim from its `stable`
@@ -386,7 +389,7 @@ available on servers, and the markdown-preview.nvim build error on the first
 
 | Path | Linked to | Notes |
 |---|---|---|
-| `nvim/` | `~/.config/nvim` | lazy.nvim, plugin specs in `nvim/lua/plugins/` |
+| `nvim/` | `~/.config/nvim` | Gruvbox Material for the editor and status line. lazy.nvim plugin specs live in `nvim/lua/plugins/`. |
 | `zsh/` | `~/.config/zsh` | `install.sh` writes `ZDOTDIR` into `~/.zshenv`, so `~/.zshrc` and `~/.zprofile` are unused |
 | (none) | `~/.zshenv` | written (not linked) by `install.sh`: `export ZDOTDIR="$HOME/.config/zsh"` |
 | `yazi/` | `~/.config/yazi` | file manager |

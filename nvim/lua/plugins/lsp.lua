@@ -8,10 +8,17 @@ return {
         dependencies = { "mason-org/mason.nvim", "neovim/nvim-lspconfig" },
         config = function()
             require("mason-lspconfig").setup({
-                ensure_installed = { "gopls", "basedpyright", "ruff", "lua_ls", "yamlls" },
+                ensure_installed = { "gopls", "basedpyright", "ruff", "lua_ls", "yamlls", "dockerls" },
                 automatic_enable = true,
             })
         end,
+    },
+    {
+        "WhoIsSethDaniel/mason-tool-installer.nvim",
+        dependencies = { "mason-org/mason.nvim" },
+        opts = {
+            ensure_installed = { "dockerfmt", "hadolint", "dockerfile-language-server", "prettier" },
+        },
     },
     {
         "neovim/nvim-lspconfig",
@@ -23,6 +30,13 @@ return {
             vim.lsp.config("*", { capabilities = capabilities })
 
             -- Server-specific settings
+            vim.lsp.config("dockerls", {
+                root_dir = function(bufnr, on_dir)
+                    local name = vim.api.nvim_buf_get_name(bufnr)
+                    on_dir(vim.fs.root(bufnr, { "Dockerfile", ".git" }) or vim.fs.dirname(name))
+                end,
+            })
+
             vim.lsp.config("gopls", {
                 settings = {
                     gopls = {
@@ -95,10 +109,17 @@ return {
         "stevearc/conform.nvim",
         config = function()
             require("conform").setup({
+                format_on_save = function(bufnr)
+                    local ft = vim.bo[bufnr].filetype
+                    if ft == "json" or ft == "dockerfile" then
+                        return { timeout_ms = 3000, lsp_format = "never" }
+                    end
+                end,
                 formatters_by_ft = {
                     python = { "ruff_organize_imports", "ruff_format" },
                     lua = { "stylua" },
                     json = { "prettier" },
+                    dockerfile = { "dockerfmt" },
                     jsonc = { "prettier" },
                     yaml = { "prettier" },
                     proto = { "buf" },
