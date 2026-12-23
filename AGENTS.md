@@ -6,6 +6,7 @@
 - Leave `nvim/lazy-lock.json` and Karabiner's `automatic_backups/` to their generators. Keep private details outside the repository. The pre-commit hook checks staged additions against a local denylist.
 - Run the installer, change the login shell, install packages, deploy links or delete user data only when explicitly authorized. Test setup changes in a temporary home.
 - In a shared tmux checkout, wait for `bin/wait-free-checkout.sh` to succeed before branching from main.
+- This repository overrides the global push rule. Always push the current branch to its upstream after committing verified changes unless the user says otherwise.
 
 ## Verification
 
