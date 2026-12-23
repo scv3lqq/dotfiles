@@ -1,11 +1,10 @@
 """Tests for explicit external reviewer validation."""
 
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-
+from pathlib import Path
 
 CHECK = Path(__file__).with_name("check.py")
 
@@ -23,7 +22,7 @@ class ReviewerCheckTests(unittest.TestCase):
 
     def test_valid_reviewer(self) -> None:
         result = self.run_reviewer(
-            'name = "go-code-reviewer"\nmodel = "gpt-6.1-sol"\n'
+            'name = "go-code-reviewer"\n'
             'model_reasoning_effort = "high"\n'
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -31,11 +30,10 @@ class ReviewerCheckTests(unittest.TestCase):
     def test_invalid_reviewer(self) -> None:
         valid = {
             "name": 'name = "go-code-reviewer"',
-            "model": 'model = "gpt-6.1-sol"',
             "effort": 'model_reasoning_effort = "high"',
         }
-        for field in valid:
-            for replacement in (None, valid[field].replace('"', '"wrong-', 1)):
+        for field, value in valid.items():
+            for replacement in (None, value.replace('"', '"wrong-', 1)):
                 with self.subTest(field=field, replacement=replacement):
                     values = dict(valid)
                     if replacement is None:
@@ -44,6 +42,12 @@ class ReviewerCheckTests(unittest.TestCase):
                         values[field] = replacement
                     result = self.run_reviewer("\n".join(values.values()))
                     self.assertNotEqual(result.returncode, 0)
+
+    def test_reviewer_rejects_a_pinned_model(self) -> None:
+        result = self.run_reviewer(
+            'name = "go-code-reviewer"\nmodel = "custom"\nmodel_reasoning_effort = "high"\n'
+        )
+        self.assertNotEqual(result.returncode, 0)
 
     def test_missing_and_malformed_reviewer(self) -> None:
         for content in (None, "invalid = ["):

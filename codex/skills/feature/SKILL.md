@@ -1,13 +1,11 @@
 ---
 name: feature
-description: Plan, delegate, implement and independently validate a non-trivial coding change on a scoped branch. Use for the feature workflow or when project instructions require it.
+description: Run the delegated feature workflow only when the user explicitly requests it.
 ---
 
 # Feature workflow for Codex
 
-Before loading the canonical workflow, classify the request using the applicable
-micro-task rule. A micro task does not implicitly invoke this workflow; handle it
-directly unless the user explicitly requests this skill or project rules require it.
+Start only on explicit user request. Handle ordinary changes directly.
 
 Read the [canonical workflow](../../../claude/skills/feature/SKILL.md), resolving
 this skill's symlink first. It owns the plan sections, task contracts, gates,
@@ -25,10 +23,10 @@ applicable project instructions take precedence over either file.
 - Use native roles `implementer`, `plan-reviewer`, `acceptance-validator` and
   `skill-dry-run`. For research use available `explorer` or `default` agents.
   Run skill-dry-run only for instruction/workflow changes, not ordinary product plans.
-  The custom role TOML files own approved model and reasoning settings. When the
-  current runtime cannot select a configured role, read its TOML and pass the full
-  `developer_instructions`, approved model and effort to an available agent;
-  disclose that fallback. After a custom-role availability rejection, use this
+  Inherit the session model and use the reasoning effort in each role's TOML.
+  When the runtime cannot select a configured role, read its TOML and pass the
+  full `developer_instructions` and reasoning effort to an available agent.
+  Disclose that fallback. After a custom-role availability rejection, use this
   fallback for the remaining configured roles in the session unless runtime
   capability evidence changes; do not repeat rejected capability probes.
   Ignore every canonical Claude model/effort dispatch or tier-switch directive,
@@ -83,8 +81,9 @@ applicable project instructions take precedence over either file.
   Check the full task diff against the plan's base, including committed changes,
   rather than relying on a working-tree-only diff check.
 - Preserve the canonical five-iteration and repeated-finding stop conditions.
-  Project-specific merge/push authorization overrides canonical branch defaults;
-  do not infer authorization to send messages, publish data or weaken permissions.
+  Treat each git commit, push or merge as a separate authorization scope.
+  Requesting this workflow alone does not grant those permissions. An explicit
+  request can authorize multiple actions at once. Preserve existing signing.
 - Preserve remote default branches unless explicitly authorized; link unmerged source by commit or branch instead of changing the default.
 - Non-trivial live-check/install helpers belong in reviewed scope, even in private scratch; validate their API contracts and shared paths before live use.
-- Save resource IDs and completed assertions after writes; after a harness failure, read back the checkpoint and resume without repeating successful writes.
+- After an interruption, check prior results before repeating external writes.

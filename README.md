@@ -58,7 +58,7 @@ Yazi with a code preview.
 
 ## Before you start: existing configs
 
-`install.sh` backs up the Claude Code and Codex files described below:
+Check these paths before running `install.sh`.
 
 - `~/.config/karabiner` is deleted (macOS).
 - `~/.zshenv` is overwritten.
@@ -70,6 +70,8 @@ Yazi with a code preview.
   directory that holds files is skipped with a message instead.
 - macOS: `~/.claude/CLAUDE.md` and `~/.claude/settings.json` become links too;
   a regular file there is first moved to `~/.claude/backups/<name>.<timestamp>`.
+- Codex setup adds missing settings in `~/.codex/config.toml` without creating
+  backups. An existing `~/.codex/AGENTS.md` must already link to this checkout.
 - macOS: in the Zen profile named by
   `~/Library/Application Support/zen/installs.ini`, `user.js` and
   `chrome/userChrome.css` become links; a regular file there is skipped
@@ -165,66 +167,50 @@ macOS-only configs are skipped.
 
 ### Codex
 
-The root `AGENTS.md` is the canonical, provider-neutral instruction file;
-`CLAUDE.md` links to it. The tracked `.codex/` is this repository's project layer:
-its top-level settings use Sol/medium and register the original managed roles plus
-six harness roles from `codex/agents/`. Project settings load for trusted projects.
-The tracked `.agents/skills/` links the three project skills and their resources
-to `.claude/skills/`, plus the native `feature`, `retro` and `harness` workflows
-from `codex/skills/`. The `codex/` directory remains the source for global setup.
+Run `codex` normally. The main agent handles ordinary changes directly.
+Setup defaults to `gpt-6.3-astra` with `xhigh` reasoning when neither a model
+nor an effort is configured. The root `AGENTS.md` covers this
+checkout and `CLAUDE.md` links to it. Your personal defaults live in
+`codex/AGENTS.md`, linked to `~/.codex/AGENTS.md`.
 
-The standard setup shares 23 personal skills; the harness is provisioned
-separately. The saved role policy is:
+To install or refresh those links separately, use Python 3.11 or newer.
+Preview the changes first, then apply them and start a fresh session.
 
-| Role | Model | Reasoning effort |
-| --- | --- | --- |
-| Planner with global harness enabled | `gpt-6.1-sol` | `medium` |
-| `default`, `worker`, `explorer` | `gpt-6.1-terra` | `medium` |
-| `implementer`, `acceptance-validator`, `skill-dry-run` | `gpt-6.1-terra` | `medium` |
-| `plan-reviewer`, `go-code-reviewer` | `gpt-6.1-sol` | `high` |
-| `harness-orchestrator`, `harness-implementer`, `harness-validator`, `harness-archivist` | `gpt-6.1-terra` | `medium` |
-| `harness-explorer` | `gpt-6-luna` | `low` |
-| `harness-reviewer` | `gpt-6.1-sol` | `high` |
+```sh
+python3 -B codex/setup.py
+python3 -B codex/setup.py --apply
+```
 
-The supported `[agents]` keys `default_subagent_model` and
-`default_subagent_reasoning_effort` set Terra/medium for built-in children.
-Explicit custom-role model/effort pins take precedence over these defaults.
-The four managed roles pin both fields. The existing user-owned Go reviewer
-must explicitly pin `model = "gpt-6.1-sol"` and `model_reasoning_effort = "high"`;
-setup preserves its file and instructions. Validate its resolved TOML with
-`python3 codex/check.py --reviewer <path-to-go-reviewer.toml>`.
+Setup links personal skills into `~/.agents/skills/` and installs the Ayu
+syntax theme. Shared skills come from `claude/skills/`. A matching adapter
+in `codex/skills/` takes precedence. That directory also holds native skills
+such as `$engineering-defaults` for Go, Python, data work and architecture
+diagrams. Only the three project-specific skills live in `.agents/skills/`.
 
-The standard global setup preserves the main model/effort and all unrelated settings.
-The `feature` and `retro` skills have Codex adapters; existing third-party skills
-are preserved. The installer configures these assets with Python 3.11+.
-Preview with `python3 codex/setup.py`; apply with `python3 codex/setup.py --apply`.
-This links guidance, personal skills and the Ayu syntax theme.
-Global config changes are limited to `tui.theme`, the two subagent defaults
-and explicit declarations for managed roles. CLI 0.167.0 can discover a symlinked
-role yet reject its spawn. Each `[agents.<role>]` declaration supplies a supported
-`config_file` pointing to the canonical TOML. Managed standalone role links are
-backed up and removed to avoid duplicate declarations.
-Project paths are relative to the declaring config; global setup resolves them.
-Existing conflicting role files are skipped; conflicting explicit declarations
-fail before writes. Replaced guidance and configuration are backed up privately.
-Restart Codex to load saved defaults and declarations: an already-running
-session can retain its loaded settings. Verify actual child selection in fresh
-subagents, rather than inferring it from saved files.
+Request `$work-report` for a structured completion report or `$feature` for
+planning, delegation, review and validation. Both skills disable implicit
+invocation. Setup registers the optional roles once in `~/.codex/config.toml`
+using absolute paths to `codex/agents/`.
 
-To provision the global harness separately, preview with
-`python3 -B codex/setup.py --global-harness` and apply with
-`python3 -B codex/setup.py --global-harness --apply`. This mode installs the
-user-scope harness skill and its six native roles, then sets the Planner to
-Sol/medium. It preserves unrelated settings, permissions and existing roles.
-After provisioning, start `codex` normally in the desired directory: no profile,
-skill or agent selection is required. The Planner handles questions read-only
-and asks for plan approval before implementation. Runtime reports and checkpoints
-are placed in the selected working root's `.harness/` directory. The root is the
-Git top-level directory when available, otherwise the launch directory. An approved
-change prepares narrow ignore rules; existing rules are preserved and conflicts
-stop the run. A trusted project's explicit developer instructions or model settings
-can override user defaults. New settings apply to new sessions; process restart
-after interruption is not automatic.
+Subagents inherit the current session model by default. Switching the main
+model also changes the model for newly spawned agents.
+
+| Role | Reasoning effort |
+| --- | --- |
+| Built-in agents, `implementer`, `acceptance-validator`, `skill-dry-run` | `medium` |
+| `plan-reviewer`, optional `go-code-reviewer` | `high` |
+
+On a fresh installation the theme is Ayu and analytics are off. Existing settings, third-party
+skills and standalone role files are preserved. Setup replaces only managed
+skill links with their adapters, removes redundant managed role links and
+rejects conflicting role registrations. Plugin maintenance is separate.
+
+Run `codex debug prompt-input` here and outside the checkout to inspect the
+loaded instructions locally. The output can contain private paths and settings.
+
+A personal `go-code-reviewer` stays under your control. To check model
+inheritance and high reasoning effort, run
+`python3 -B codex/check.py --reviewer <path-to-go-reviewer.toml>`.
 
 Four additional plugin packages provide 37 shared skills: Astronomer Data (34),
 0bull, frontend-design and Humanizer (one each). With these plugins installed and
@@ -415,8 +401,10 @@ available on servers, and the markdown-preview.nvim build error on the first
 | `claude/mods/ayu-theme/` | | Claude Code mod: Ayu colors for the desktop app, loaded in every session via `env.CLAUDE_CODE_PLUGIN_DIRS` in `settings.json`, not linked |
 | `.githooks/pre-commit` | | refuses staged lines that match `~/.claude/private/denylist`; `install.sh` sets `core.hooksPath` |
 | `.claude/skills/` | | shared project skill sources: `setup-dotfiles`, `docs-sync`, `readme-screenshots` |
-| `.agents/skills/` | | relative links to three shared project skills and the native `feature`/`retro` workflows |
-| `.codex/` | | project configuration and relative links to shared native agents |
+| `.agents/skills/` | | relative links to the three shared project skills |
+| `codex/agents/` | `~/.codex/config.toml` | four optional role registrations |
+| `codex/AGENTS.md` | `~/.codex/AGENTS.md` | personal defaults across projects |
+| `codex/skills/` | `~/.agents/skills/` | native skills and adapters for shared skills |
 | `notes/`, `plans/`, `everything.md` | | personal notes, implementation plans, Russian cheatsheet |
 | `assets/screenshots/` | | README screenshots of a made-up demo, recipe in `plans/readme-screenshots.md` |
 
