@@ -2,6 +2,9 @@
 .stow-local-ignore
 /htop
 .claude/settings.local.json
+/claude/settings.json.bak
+# Claude generates this config alongside the local plugin types.
+/claude/mods/ayu-theme/tsconfig.json
 oh-my-zsh/plugins/*
 __pycache__/
 /.harness/
