@@ -523,8 +523,10 @@ if [[ "$OS" == "Darwin" ]]; then
 fi
 
 # =============================================================================
-# Personal-data guard for this repo
+# Git exclusions and personal-data guard
 # =============================================================================
+/bin/bash "$DOTFILES/bin/ignore-agent-work.sh"
+
 # .githooks/pre-commit refuses staged lines matching ~/.claude/private/denylist
 git -C "$DOTFILES" config core.hooksPath .githooks
 

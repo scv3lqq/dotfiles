@@ -59,14 +59,15 @@ can settle it); phase 2's "no approval needed" does not cover guessing them.
 Fold the requirements of the rules from phase 1 into the plan — a rule only auto-loads
 for whoever Reads/edits a matching file; tasks touching other files never see it.
 
-Write the plan into the plan dir the project CLAUDE.md defines (e.g. `plans/<slug>.md`), else `.claude/plans/<slug>.md`; if the target dir is gitignored, pick a committable one:
+Write the working plan in `.agent-work/plans/<slug>.md` at the active worktree root.
+Keep it local throughout the workflow. Pass its absolute path to each worker and reviewer.
 - **Goal** and **acceptance criteria**: verifiable, not "works well"; each one a command
   whose observable result (stdout, exit code) the toolchain really exposes as written
   (e.g. `go run` turns every non-zero exit into 1: exit codes need a built binary); for
   prose, one `grep -F` phrase per check: a multi-pattern `grep -c` counts lines. A grep
   over code must not hit text the plan itself mandates (comments, docstrings): anchor it
   (`^\s*assert\b`) or use the AST. A "new tests fail before the change" criterion names
-  the plan's guard tests (kept behavior, pass on both) as exempt. Before committing the
+  the plan's guard tests (kept behavior, pass on both) as exempt. Before finalizing the
   plan, run every task gate and criterion on the base and record that result: a whole-file
   property (no em dash, linter finding count) is checked on added lines only
   (`git diff -U0 <base> | grep '^+'`) or states the base count (2026-10-27: 44 pre-existing
@@ -118,14 +119,12 @@ mutations on a copy of the commit. Tests land after their source task, so the mu
 stands in for TDD's red step. Its definition of done is the cases plus its task gates;
 the mutations are not part of it.
 
-If the task points at an EXISTING plan file (a reviewed design): commit it unchanged first,
-then append one "Workflow sections" block (Gates, Shared definitions, Tasks, Seams, Not doing) in a
-second commit — never rewrite or re-derive the design sections; where a task and the design
-disagree, the design wins.
+If the task supplies a reviewed design, keep the original unchanged. Add one
+"Workflow sections" block (Gates, Shared definitions, Tasks, Seams, Not doing) to a local
+working copy. Where a task and the design disagree, the design wins.
 A design that already slices tasks (source and tests together, disjoint files) keeps its task IDs
-and file sets: add per-task gates, closed decisions and named mutations, do not re-slice. The
-committed plan file is one more line in the branch diff: if an acceptance criterion pins the exact
-file set, say so in the Workflow block.
+and file sets. Add per-task gates, closed decisions and named mutations without re-slicing.
+Exclude the working plan from the expected branch diff.
 
 When tasks transcribe prose that agents will follow (skills, agent definitions, commands
 they are told to run), send the plan to @skill-dry-run (its PLAN input) before phase 3 and fold its findings
@@ -151,8 +150,7 @@ Repos whose committed text must be agent-neutral: the plan names no product-name
 (this script's path, a product-name grep); write `$PLAN_EDITS` / `$AGENT_NAMES_RE` and give the
 values in the dispatch and validator prompts (2026-10-29: a name grep in the plan matched itself).
 
-Commit the plan, print a short summary (goal, tasks, gates), and proceed to phase 3
-immediately — no approval needed.
+Save the plan locally, print a short summary (goal, tasks, gates) and proceed to phase 3.
 
 ## Phase 3 — dispatch
 Before each wave, `git branch --show-current` must print `feat/<slug>`: another session can

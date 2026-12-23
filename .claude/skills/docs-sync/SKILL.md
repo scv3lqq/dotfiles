@@ -20,7 +20,7 @@ against the file that owns it, then report mismatches before editing anything.
 | tmux prefix, binds, plugin list | `tmux/tmux.conf` (`set -g prefix`, `bind`, `set -g @plugin`) |
 | AeroSpace keys, workspace assignment | `aerospace/aerospace/aerospace.toml` (`alt-*` keys, `if.app-id`) |
 | Neovim plugins | `nvim/lua/plugins/*.lua` |
-| Auto-update behavior, schedule | `topgrade/topgrade/topgrade.toml` + `plans/topgrade-autoupdate.md` (launchd agent lives outside the repo) |
+| Auto-update behavior, schedule | `topgrade/topgrade/topgrade.toml` and the installed launchd agent outside the repo |
 | Anki add-on | `anki/terminal_theme/`, symlinked into `addons21` by hand, not by `install.sh` |
 
 Stow packages nest one level, so `aerospace/aerospace.toml` does not exist:

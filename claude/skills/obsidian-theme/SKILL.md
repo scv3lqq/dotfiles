@@ -7,9 +7,9 @@ description: Restyle or tweak the repo-owned Obsidian theme "Ayu Ink" in ~/dotfi
 
 Files: `obsidian/Ayu Ink/theme.css` and `manifest.json` (folder name must equal
 the manifest `name`), `obsidian/fixture.html` (static workspace mimic),
-`obsidian/preview.py`, `obsidian/check.py`. Design, palette (D5), typography
-(D6), measure schema (D3): `plans/obsidian-ayu-ink-theme.md`. `$S` below is the
-session scratchpad.
+`obsidian/preview.py`, `obsidian/check.py`. If available, see
+`.agent-work/plans/obsidian-ayu-ink-theme.md` for the design, palette (D5),
+typography (D6) and measure schema (D3). `$S` below is the session scratchpad.
 
 ## Facts (Obsidian 1.14)
 

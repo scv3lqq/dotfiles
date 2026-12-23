@@ -21,9 +21,8 @@ paths:
   its own size, which is the ground truth after a resurrect restore.
 - Gates on a binding compare `tmux list-keys -T <table> <key>` output, not
   the conf text: tmux normalizes flags (`display-popup -BE -h "80%"`).
-- fzf popups (`tmux/session-picker.sh`): proven fzf behavior and the test
-  harness design live in `plans/claude-activity-picker.md` (spike findings);
-  read them before a spike. Never a tracked reload (it drops keys).
+- For fzf popups in `tmux/session-picker.sh`, read the local spike notes in
+  `.agent-work/plans/claude-activity-picker.md` if available. Avoid tracked reloads because they drop keys.
 - A popup is invisible to `capture-pane`. To see its fill or timing, attach
   a `-L` server client from a python3 `pty.fork()` and parse the client's
   output (`48;2;R;G;Bm` = popup background), or run the command inside the

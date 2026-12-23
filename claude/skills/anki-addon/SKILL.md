@@ -110,7 +110,7 @@ for screenshots rather than retrying. Verify what you can without pixels:
 ## Tweaking an installed theme
 
 Grep `~/dotfiles/anki/` for the visible token (class name, keyframe, config key)
-and edit there; the plan under `~/dotfiles/plans/` is history, not a spec. Then
+and edit there. Use the installed code as the source of truth. Then
 `probe.sh restart` + `probe.sh check <pkg>` instead of telling the user to
 restart. Removing a feature: drop its DOM node, its CSS rule, its keyframes and
 its config key in one pass, and leave palette tokens alone (`--tt-cursor` is the

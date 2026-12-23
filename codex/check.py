@@ -42,6 +42,12 @@ def check_reviewer(path: Path) -> None:
     print("PASS: external Go reviewer inherits the session model with high effort")
 
 
+def workspace_hygiene(path: Path) -> str:
+    section = path.read_text().partition("## Workspace hygiene\n")[2].partition("\n## ")[0]
+    assert ".agent-work/plans/" in section, f"{path}: missing local artifact policy"
+    return section.strip()
+
+
 def check_guidance() -> None:
     canonical = ROOT.parent / "AGENTS.md"
     compatibility = ROOT.parent / "CLAUDE.md"
@@ -69,6 +75,10 @@ def check_guidance() -> None:
         )
     assert 10 <= len(global_guidance.read_text().splitlines()) <= 20, (
         f"{global_guidance}: keep personal defaults within 10 to 20 lines"
+    )
+    other = ROOT.parent / "claude/CLAUDE.md"
+    assert workspace_hygiene(global_guidance) == workspace_hygiene(other), (
+        f"{other}: keep workspace hygiene in sync with {global_guidance}"
     )
     guard = ROOT.parent / "bin/wait-free-checkout.sh"
     assert guard.is_symlink(), f"{guard}: checkout guard alias must be a symlink"

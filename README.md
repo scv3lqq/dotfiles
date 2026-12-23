@@ -62,6 +62,9 @@ Check these paths before running `install.sh`.
 
 - `~/.config/karabiner` is deleted (macOS).
 - `~/.zshenv` is overwritten.
+- Git setup adds `/.agent-work/` once to your global excludes file. It uses
+  `core.excludesFile` when configured and otherwise follows the XDG default.
+  Run `/bin/bash bin/ignore-agent-work.sh` to apply just this rule.
 - `~/.tmux.conf` and `~/.config/starship.toml` are replaced by links.
 - In `~/.claude/`, an entry named like one in `claude/` is replaced by a link:
   one directory link per skill under `claude/skills/` (`mac-*` skills on macOS
@@ -171,6 +174,12 @@ Setup defaults to `gpt-6.3-astra` with `xhigh` reasoning when neither a model
 nor an effort is configured. The root `AGENTS.md` covers this
 checkout and `CLAUDE.md` links to it. Your personal defaults live in
 `codex/AGENTS.md`, linked to `~/.codex/AGENTS.md`.
+
+Both agents keep working plans in `.agent-work/plans/<task>.md` at the
+worktree root. Private research, reports, scripts, screenshots and scratch
+files go under the same `.agent-work/` directory. Project deliverables stay
+in their usual locations. Check the effective rule with
+`git check-ignore -v .agent-work/plans/example.md`.
 
 To install or refresh those links separately, use Python 3.11 or newer.
 Preview the changes first, then apply them and start a fresh session.
@@ -422,8 +431,8 @@ available on servers, and the markdown-preview.nvim build error on the first
 | `codex/agents/` | `~/.codex/config.toml` | four optional role registrations |
 | `codex/AGENTS.md` | `~/.codex/AGENTS.md` | personal defaults across projects |
 | `codex/skills/` | `~/.agents/skills/` | native skills and adapters for shared skills |
-| `notes/`, `plans/`, `everything.md` | | personal notes, implementation plans, Russian cheatsheet |
-| `assets/screenshots/` | | README screenshots of a made-up demo, recipe in `plans/readme-screenshots.md` |
+| `notes/`, `everything.md` | | personal notes and Russian cheatsheet |
+| `assets/screenshots/` | | README screenshots of a made-up demo, recipe in [readme-screenshots](.claude/skills/readme-screenshots/SKILL.md) |
 
 Symlinks point directly into the repo: edits are live.
 
@@ -530,8 +539,8 @@ runs is `~/Library/Logs/topgrade.log`.
 
 `builtin-display` disconnects the MacBook built-in display while an external
 display is active and reconnects it when none is (private SkyLight
-`SLSConfigureDisplayEnabled`, Apple Silicon only; design and sources in
-`plans/builtin-display-guard.md`). Commands: `status`, `on`, `off` (refuses
+`SLSConfigureDisplayEnabled`, Apple Silicon only). See the
+[Swift source](builtin-display/builtin-display.swift). Commands: `status`, `on`, `off` (refuses
 without an external display), `watch`, `selftest`. Changes last for the login
 session, so a reboot always brings the built-in back. The agent reverts a
 manual `on`, stop it first. A launchd agent runs `watch`; like
@@ -666,7 +675,7 @@ The tests use temporary homes, synthetic plugin packages and a private
 tmux socket with an empty configuration. Bash loads command substitutes
 from `claude/hooks/tests/commands.sh` with a restricted PATH. Tests never
 run the installer or send desktop notifications. See the
-[timings and measurement procedure](plans/check-latency-measurements.md).
+[timings and measurement procedure](notes/check-latency-measurements.md).
 
 Run the relevant application checks separately.
 

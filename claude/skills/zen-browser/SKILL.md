@@ -6,8 +6,8 @@ allowed-tools: Bash, Read, Edit, Write, Glob, Grep
 
 # Zen Browser theme
 
-Verified on Zen 1.23.4b (Firefox 158), macOS. Design and spike facts:
-`~/dotfiles/plans/zen-terminal-theme.md`.
+Verified on Zen 1.23.4b (Firefox 158), macOS. When available, see the local
+design notes in `~/dotfiles/.agent-work/plans/zen-terminal-theme.md`.
 
 ## Layout
 

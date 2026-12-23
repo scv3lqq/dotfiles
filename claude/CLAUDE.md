@@ -80,3 +80,9 @@
 ## MCP tools
 - context7: up-to-date library docs. For an exact schema, type or code path in a GitHub repo, read the source: `gh api 'repos/<o>/<r>/contents/<path>?ref=<sha>' -q .content | base64 -d | grep -n <pattern>` (firecrawl `query` on raw files can fail)
 - firecrawl: web scraping for research
+
+## Workspace hygiene
+- Keep agent-only work in `.agent-work/` at the root from `git rev-parse --show-toplevel`. Outside Git, use the workspace root. Create folders on demand.
+- Write `.agent-work/plans/<task>.md` with the goal, constraints, ordered steps and checks. Use short kebab-case task names and Markdown for notes.
+- Use `research/` for findings and sources, `reports/` for results and checks, `scripts/` for one-off scripts, `screenshots/` for captures and `tmp/` for scratch files, all under `.agent-work/`.
+- Keep project deliverables in their normal locations. Never stage or commit agent artifacts, edit project `.gitignore` for them or delete others' work. Pass these rules to subagents and check `git status` before finishing.

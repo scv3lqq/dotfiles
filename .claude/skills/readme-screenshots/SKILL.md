@@ -5,9 +5,9 @@ description: Retake or add the README screenshots in assets/screenshots/ (AeroSp
 
 # README screenshots from a demo scene
 
-Design, shot list and acceptance criteria: `plans/readme-screenshots.md`.
-Scripts (verified 2026-10-25) in `scripts/`; they expect this layout under a
-scratch dir `$S` (never inside the repo):
+If present, read `.agent-work/plans/readme-screenshots.md` for the original shot list.
+Use a fresh scratch directory `$S` under `.agent-work/screenshots/`.
+The capture scripts expect this layout.
 
 ```
 $S/run/{capture.zsh,fixtures.zsh,ocr.swift,zsh_history}   bin/ocr
@@ -45,9 +45,11 @@ $S/spike/{winbounds.swift,claude.c}   bin/{winbounds,claude}   GhosttyDemo.app
    `capture.zsh` first; keep shown files at most 70 columns.
 5. `$S/run/fixtures.zsh && $S/run/capture.zsh`. Cleanup (EXIT trap) moves
    `~/code` to `$S/run/code.<epoch>`; rerun `fixtures.zsh` before a retake.
-6. Gates: plan acceptance criteria 1-6 and 10 with `$S` set, then Read every
-   PNG: only demo content, no stray typed text. Commit only the PNGs that
-   changed, by explicit pathspec.
+6. Check the four demo PNGs (layout, nvim, picker and yazi) for a width of 1800 px
+   and a maximum size of 1.5 MiB each. Check OCR and metadata against the leak list.
+   Inspect every image for demo content and stray text. Verify the demo files,
+   server and windows are gone and the original desktop state is restored.
+   Stage only changed deliverables by explicit path.
 
 ## Gotchas (each cost a rerun or touched real state)
 
