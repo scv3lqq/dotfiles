@@ -380,7 +380,7 @@ available on servers, and the markdown-preview.nvim build error on the first
 | App | Purpose |
 |---|---|
 | [Zen](https://zen-browser.app) | Browser; start it once before `install.sh` so the theme in `zen/` gets linked |
-| Helium | Browser opened by `Alt + b` |
+| Helium | Browser opened by `Alt + b`. To use Ayu Ink, open Extensions, enable Developer mode and load `helium/ayu/` as an unpacked extension. |
 | [Obsidian](https://obsidian.md) | Notes. Open a local vault before setup to link the Ayu Ink theme. |
 | [Telegram](https://telegram.org) | Messenger |
 | [Spotify](https://spotify.com) | Music |

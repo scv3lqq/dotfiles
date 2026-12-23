@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Ayu Ink",
+  "version": "1.0.0",
+  "theme": {
+    "colors": {
+      "frame": [11, 14, 20],
+      "frame_inactive": [11, 14, 20],
+      "background_tab": [11, 14, 20],
+      "background_tab_inactive": [11, 14, 20],
+      "toolbar": [19, 23, 33],
+      "tab_text": [232, 230, 221],
+      "tab_background_text": [138, 137, 134],
+      "toolbar_text": [191, 189, 182],
+      "toolbar_button_icon": [138, 137, 134],
+      "omnibox_background": [15, 19, 26],
+      "omnibox_text": [191, 189, 182],
+      "ntp_background": [11, 14, 20],
+      "ntp_text": [191, 189, 182],
+      "ntp_link": [230, 180, 80],
+      "bookmark_text": [191, 189, 182]
+    }
+  }
+}
