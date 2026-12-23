@@ -152,60 +152,53 @@ render() {
       if (d < 86400) return int(d / 3600) "h"
       return int(d / 86400) "d"
     }
-    # Columns first, the title last: fzf truncates the title, not the columns
-    function text(i,   k, glyph, gcol, tcol, proj, t, subs) {
-      k = kls[i]
+    # Each sorted row belongs to one section. Format it once while the
+    # original fields are available, skipping the text of folded rows.
+    function text(k, tag, since, title, path, agents,   glyph, gcol, tcol, proj, t, subs) {
       if (k == "blocked") { glyph = "!"; gcol = red; tcol = fg }
       else if (k == "failed") { glyph = "✗"; gcol = red; tcol = fg }
       else if (k == "ready") { glyph = "●"; gcol = amber; tcol = fg }
       else if (k == "working") { glyph = "◌"; gcol = dim; tcol = dim }
       else { glyph = " "; gcol = dim; tcol = dim }
-      proj = base(path[i])
-      t = strip(title[i])
+      proj = base(path)
+      t = strip(title)
       if (t == "") t = proj
       # awk counts bytes here: cut only pure ASCII, never inside a multibyte name
       if (length(proj) > 14 && proj !~ /[^ -~]/) proj = substr(proj, 1, 14)
-      subs = ""
-      if (agents[i] ~ /^[0-9]+$/ && agents[i] + 0 > 0) subs = " +" (agents[i] + 0)
-      return c(gcol, glyph) " " c(tcol, sprintf("%3s", age(since[i])) " " tg[i] " " sprintf("%-14s", proj) " " t subs)
+      if (agents ~ /^[0-9]+$/ && agents + 0 > 0) subs = " +" (agents + 0)
+      return c(gcol, glyph) " " c(tcol, sprintf("%3s %s %-14s %s%s", age(since), tag, proj, t, subs))
     }
-    function add(f1, f2, f3, f4) {
-      total++
-      r1[total] = f1; r2[total] = f2; r3[total] = f3; r4[total] = f4
-      selectable[total] = (f1 != "")
+    function plain(s) { header[++total] = c(dim, s) }
+    function section(group,   i) {
+      for (i = 1; i <= count[group]; i++) line[++total] = item[group, i]
     }
-    function agent(i) { add(sid[i], pid[i], kls[i], text(i)) }
-    function plain(s) { add("", "", "", c(dim, s)) }
-    $4 == "" { next }
-    {
-      n++
-      sid[n] = $1; pid[n] = $2; kls[n] = $4; tg[n] = $6; since[n] = $7
-      title[n] = $8; path[n] = $9; agents[n] = $10
-      cnt[$4]++
+    $4 != "" {
+      group = ($4 == "working" || $4 == "seen") ? $4 : "needs"
+      count[group]++
+      if (group == "seen" && !show) next
+      item[group, count[group]] = $1 FS $2 FS $4 FS text($4, $6, $7, $8, $9, $10)
     }
     END {
-      needs = cnt["blocked"] + cnt["failed"] + cnt["ready"]
-      plain("needs you " needs)
-      for (i = 1; i <= n; i++) if (kls[i] == "blocked" || kls[i] == "failed" || kls[i] == "ready") agent(i)
-      if (needs == 0) plain("nothing to open")
-      plain("working " (cnt["working"] + 0))
-      for (i = 1; i <= n; i++) if (kls[i] == "working") agent(i)
-      if (cnt["seen"] > 0) {
-        plain((show == 1 ? "hide seen " : "show seen ") cnt["seen"])
-        if (show == 1) for (i = 1; i <= n; i++) if (kls[i] == "seen") agent(i)
+      plain("needs you " (count["needs"] + 0))
+      section("needs")
+      if (!count["needs"]) plain("nothing to open")
+      plain("working " (count["working"] + 0))
+      section("working")
+      if (count["seen"]) {
+        plain((show ? "hide seen " : "show seen ") count["seen"])
+        if (show) section("seen")
       }
-      # Non-selectable rows carry the nearest selectable rows above and below
-      last = 0
-      for (r = 1; r <= total; r++) { above[r] = last; if (selectable[r]) last = r }
-      last = 0
-      for (r = total; r >= 1; r--) { below[r] = last; if (selectable[r]) last = r }
+      # Headers point to the nearest selectable rows in either direction.
+      for (r = total; r >= 1; r--) {
+        if (r in line) down = r
+        else below[r] = down
+      }
       for (r = 1; r <= total; r++) {
-        if (selectable[r]) { printf "%s\t%s\t%s\t%s\n", r1[r], r2[r], r3[r], r4[r]; continue }
-        u = above[r]; d = below[r]
-        if (!u) u = d
-        if (!d) d = u
+        if (r in line) { print line[r]; up = r; continue }
+        u = up ? up : below[r]
+        d = below[r] ? below[r] : up
         if (!u) u = d = r
-        printf "\t\t%d:%d\t%s\n", u, d, r4[r]
+        printf "\t\t%d:%d\t%s\n", u, d, header[r]
       }
     }'
 }
@@ -314,7 +307,7 @@ preview() {
   case "$class" in
     blocked) label='needs your answer'; rgb='240;113;120' ;;
     failed) label=failed; rgb='240;113;120' ;;
-    ready) label=done; rgb='230;180;80' ;;
+    ready) label="done"; rgb='230;180;80' ;;
     working) label=working; rgb='122;130;144' ;;
     seen) label=seen; rgb='122;130;144' ;;
     *) label=$class; rgb='122;130;144' ;;

@@ -242,7 +242,7 @@ terminal background and text follow Ghostty. For the desktop app, use
 Settings > Appearance: dark base, background `#0B0E14`, foreground `#E8E6DD`,
 accent `#CDA1FA`, and code font `JetBrainsMono Nerd Font`.
 
-Run `just check` for shell syntax, isolated setup/plugin tests and asset checks.
+Run [`just check`](#verifying-config-changes) before committing.
 
 ## First run
 
@@ -377,7 +377,8 @@ available on servers, and the markdown-preview.nvim build error on the first
 | App | Purpose |
 |---|---|
 | [Zen](https://zen-browser.app) | Browser; start it once before `install.sh` so the theme in `zen/` gets linked |
-| [Obsidian](https://obsidian.md) | Notes |
+| Helium | Browser opened by `Alt + b` |
+| [Obsidian](https://obsidian.md) | Notes. Open a local vault before setup to link the Ayu Ink theme. |
 | [Telegram](https://telegram.org) | Messenger |
 | [Spotify](https://spotify.com) | Music |
 
@@ -394,6 +395,7 @@ available on servers, and the markdown-preview.nvim build error on the first
 | `starship/starship.toml` | `~/.config/starship.toml` | prompt |
 | `tmux/tmux.conf` | `~/.tmux.conf` | TPM cloned into `~/.tmux/plugins/tpm` |
 | `anki/terminal_theme/` | `Anki2/addons21/terminal_theme` | Anki add-on; symlinked by hand, not by `install.sh` (`anki/cards/` holds card templates) |
+| `obsidian/Ayu Ink/` | `.obsidian/themes/Ayu Ink` | macOS only. Setup skips iCloud vaults and existing real theme directories. |
 | `zen/user.js`, `zen/chrome/userChrome.css` | Zen profile | macOS only; terminal look in the Ayu palette, linked into the profile named by `installs.ini`; check it headless with `zen/preview.py` + `zen/checks.jq` |
 | `claude/CLAUDE.md`, `claude/settings.json` | `~/.claude/` | macOS only; global Claude Code instructions and settings; the personal part of the instructions is imported from `~/.claude/private/CLAUDE.md`, which stays outside the repo |
 | `claude/skills/*/` | `~/.claude/skills/` | one directory link per skill, `/feature` among them; `mac-*` skills on macOS only |
@@ -567,7 +569,7 @@ Prefix is `Ctrl+a`. The config needs tmux 3.3+.
 | `prefix` + <code>&#124;</code> / `-` | Split horizontally / vertically |
 | `prefix` + `h/j/k/l` | Resize pane (repeatable) |
 | `prefix` + `m` | Zoom pane |
-| `prefix` + `s` | Session tree popup (fzf): `→` expand, `←` collapse, `Enter` opens the session's first window or the focused window, `Ctrl+d` kills the session or window; Claude panes mid-turn (working, or waiting on you) or waiting on background agents are listed live at the bottom, panes whose turn finished in the last 10 minutes below them, `Enter` jumps to the pane; tmux `choose-tree` when fzf < 0.73 |
+| `prefix` + `s` | Session tree popup (fzf). Use `→` to expand, `←` to collapse, `Enter` to open a target and `Ctrl+d` to kill a session or window. The bottom section shows active Claude Code and Codex panes, Codex panes without hook state and results from the last 10 minutes. Falls back to tmux `choose-tree` when fzf < 0.73. |
 | `prefix` + `a` | Agent inbox popup (fzf): agents that need you on top, working ones below, seen ones folded (`Tab`), preview of the final text, `Enter` jumps and marks seen, `Ctrl+x` marks seen; needs fzf 0.73+ |
 | `prefix` + `r` | Reload `~/.tmux.conf` |
 | `prefix` + `C-l` | Clear screen (`Ctrl+l` itself is taken by vim-tmux-navigator) |
@@ -591,19 +593,19 @@ on servers too.
 | `Alt + Shift + h/j/k/l` | Move window |
 | `Alt + Shift + -` / `Alt + Shift + =` | Resize window ±50 |
 | `Alt + 1-9` | Switch workspace |
-| `Alt + w/t/s/m/o/g/p` | Switch to named workspace |
+| `Alt + w/t/s/m/o/g/p/n/v/c/a/r` | Switch to named workspace |
 | `Alt + Shift + 1-9` | Move window to workspace |
 | `Alt + Tab` | Previous workspace |
 | `Alt + Shift + Tab` | Move workspace to next monitor |
 | `Alt + /` | Toggle tiles layout |
 | `Alt + ,` | Toggle accordion layout |
 | `Alt + Enter` | Open Ghostty |
-| `Alt + b` | Open Zen |
+| `Alt + b` | Open Helium |
 | `Alt + z` | Open Obsidian |
 | `Alt + Shift + ;` | Service mode |
 
-Auto workspace assignment: Ghostty → `t`, Zen → `w`, Spotify → `s`,
-Telegram → `m`, Obsidian → `o`, Chrome → `g`.
+AeroSpace assigns Ghostty to `t`, Helium to `w`, Spotify to `s`,
+Telegram to `m`, Obsidian to `o` and Chrome to `g`.
 
 ## Karabiner
 
@@ -634,20 +636,34 @@ directories) come from `zsh/.zshrc`.
 
 ## Verifying config changes
 
-Run from `~/dotfiles`:
+Run from the repository root with Bash, zsh, jq, tmux, Python 3.11+ and
+a version of `just` that supports parallel dependencies.
+
+- Use `just check-fast` while editing. It checks shell syntax one file at a
+  time, validates agent assets and runs the plan editing tests.
+- Run `just check` before committing. It includes the fast checks and runs
+  standard `unittest` discovery in `codex/`, `claude/hooks/tests/` and
+  `tmux/tests/` in parallel. Each group must pass.
+- To isolate a failure, run a group directly, for example
+  `python3 -EB -m unittest discover -s claude/hooks/tests -v`.
+
+The tests use temporary homes, synthetic plugin packages and a private
+tmux socket with an empty configuration. Bash loads command substitutes
+from `claude/hooks/tests/commands.sh` with a restricted PATH. Tests never
+run the installer or send desktop notifications. See the
+[timings and measurement procedure](plans/check-latency-measurements.md).
+
+Run the relevant application checks separately.
 
 ```sh
-bash -n install.sh                                     # installer syntax
-zsh -n zsh/.zshrc zsh/.zprofile zsh/aliases.zsh        # zsh syntax
 ghostty +validate-config                               # Ghostty config
 find nvim -name '*.lua' -print0 | xargs -0 -n1 luac -p # Lua parse
 find nvim karabiner -name '*.json' -print0 | xargs -0 -n1 jq empty
-tmux source-file ~/.tmux.conf                          # apply + validate tmux
 aerospace reload-config --dry-run                      # AeroSpace config
 uv run zen/preview.py --out /tmp/zen.png && jq -e -r -f zen/checks.jq /tmp/zen.json # Zen theme, headless
 ```
 
-- `tmux source-file` must run inside a tmux session.
+- For interactive tmux tests, use a unique socket and `-f /dev/null`.
 - `luac` is not installed by the script: `brew install lua`.
 - `./install.sh` mutates `$HOME`, so it is not a check: run it only to
   provision or update (`--update`).

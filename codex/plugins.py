@@ -18,7 +18,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import NoReturn, TypeAlias, cast
+from typing import NoReturn, TypeAlias
 
 JSONValue: TypeAlias = (
     str | int | float | bool | None | list["JSONValue"] | dict[str, "JSONValue"]
@@ -56,12 +56,12 @@ def _reject_non_finite_json(_value: str) -> NoReturn:
     raise PreparationError("Non-finite numbers are not valid JSON")
 
 
-def _read_json(path: Path, label: str) -> JSONValue:
+def _json_object(raw: bytes, label: str) -> dict[str, JSONValue]:
     try:
-        return cast(JSONValue, json.loads(path.read_bytes().decode("utf-8"),
-                                          parse_constant=_reject_non_finite_json))
+        value = json.loads(raw.decode("utf-8"), parse_constant=_reject_non_finite_json)
     except (UnicodeDecodeError, json.JSONDecodeError, PreparationError) as error:
         raise PreparationError(f"{label} is not valid UTF-8 JSON") from error
+    return _object(value, label)
 
 
 def _object(value: JSONValue, label: str) -> dict[str, JSONValue]:
@@ -75,16 +75,17 @@ def _json_bytes(value: JSONValue) -> bytes:
 
 
 def _compatible_claude_catalog(catalog: dict[str, JSONValue]) -> dict[str, JSONValue]:
-    result = copy.deepcopy(catalog)
-    entries = result.get("plugins")
+    entries = catalog.get("plugins")
     if not isinstance(entries, list):
         raise PreparationError("Claude marketplace plugins must be a list")
-    result["plugins"] = [entry for entry in entries if not (
-        isinstance(entry, dict) and entry.get("name") == "xcode"
-        and isinstance(entry.get("source"), dict)
-        and entry["source"].get("source") == "command"
-        and entry["source"].get("command") == "xcrun agent plugin path --plugin-format claude")]
-    return result
+    kept = []
+    for entry in entries:
+        match entry:
+            case {"name": "xcode", "source": {"source": "command",
+                  "command": "xcrun agent plugin path --plugin-format claude"}}:
+                continue
+        kept.append(entry)
+    return {**catalog, "plugins": kept}
 
 
 def _compatible_ngs_manifest(manifest: dict[str, JSONValue]) -> dict[str, JSONValue]:
@@ -162,7 +163,7 @@ def _validate_mcp(source: Path, manifest: dict[str, JSONValue], name: str) -> No
     for path in sorted(paths):
         if not path.resolve().is_relative_to(source):
             raise PreparationError(f"{name}: MCP path must stay inside its package")
-        _object(_read_json(path, f"{name} MCP definition"), f"{name} MCP definition")
+        _json_object(path.read_bytes(), f"{name} MCP definition")
 
 
 def _codex_data_hooks(hooks: dict[str, JSONValue]) -> dict[str, JSONValue]:
@@ -229,8 +230,7 @@ def _load_package(registry_id: str, name: str, count: int,
         raise PreparationError(f"{registry_id}: source directory is missing")
     source = source.resolve()
     source_digest = _tree_digest(source)
-    manifest = _object(_read_json(source / ".claude-plugin/plugin.json", f"{name} manifest"),
-                       f"{name} manifest")
+    manifest = _json_object((source / ".claude-plugin/plugin.json").read_bytes(), f"{name} manifest")
     if manifest.get("name") != name:
         raise PreparationError(f"{registry_id}: source manifest name must be {name}")
     version = manifest.get("version")
@@ -248,12 +248,12 @@ def _load_package(registry_id: str, name: str, count: int,
 
 
 def _load_packages(home: Path) -> tuple[Package, ...]:
-    registry = _object(_read_json(home / ".claude/plugins/installed_plugins.json",
-                                  "installed_plugins.json"), "installed_plugins.json")
+    registry = _json_object((home / ".claude/plugins/installed_plugins.json").read_bytes(),
+                            "installed_plugins.json")
     if type(registry.get("version")) is not int or registry["version"] != 2:
         raise PreparationError("installed_plugins.json must use version 2")
     installs = _object(registry.get("plugins"), "installed plugin records")
-    settings = _object(_read_json(home / ".claude/settings.json", "settings.json"), "settings.json")
+    settings = _json_object((home / ".claude/settings.json").read_bytes(), "settings.json")
     enabled = _object(settings.get("enabledPlugins"), "enabledPlugins")
     packages = []
     for registry_id, name, count in SELECTION:
@@ -264,11 +264,12 @@ def _load_packages(home: Path) -> tuple[Package, ...]:
 
 
 def _source_digest(packages: tuple[Package, ...]) -> str:
-    return _digest(iter((package.registry_id.encode(), package.version.encode(),
-                         package.source_sha256.encode(),
-                         _digest(iter((relative.encode(), content)
-                                      for relative, content in sorted(package.additions))).encode())
-                        for package in packages))
+    records = []
+    for package in packages:
+        additions = _digest((name.encode(), data) for name, data in sorted(package.additions))
+        records.append((package.registry_id.encode(), package.version.encode(),
+                        package.source_sha256.encode(), additions.encode()))
+    return _digest(iter(records))
 
 
 def _ownership(destination: Path) -> Ownership | None:
@@ -280,7 +281,7 @@ def _ownership(destination: Path) -> Ownership | None:
     if marker.is_symlink() or not marker.is_file():
         raise PreparationError("Destination conflict: ownership marker is missing or invalid")
     try:
-        record = _object(_read_json(marker, "ownership marker"), "ownership marker")
+        record = _json_object(marker.read_bytes(), "ownership marker")
         source = record.get("source_sha256")
         content = record.get("content_sha256")
         if (type(record.get("schema")) is not int or record["schema"] != 1
@@ -375,6 +376,19 @@ def prepare_marketplace(home: Path, *, apply: bool = False) -> Path:
     return destination
 
 
+def _replace_catalog(path: Path, expected: bytes, content: bytes) -> None:
+    fd, staged = tempfile.mkstemp(dir=path.parent, prefix=".codex-compat-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+            os.fchmod(stream.fileno(), stat.S_IMODE(path.stat().st_mode))
+        if path.read_bytes() != expected:
+            raise PreparationError("Catalog changed during normalization")
+        os.replace(staged, path)
+    finally:
+        Path(staged).unlink(missing_ok=True)
+
+
 def normalize_catalogs(home: Path, *, apply: bool = False) -> int:
     """Normalize two known generated manifests, preserving private rollback copies."""
     home = home.expanduser().resolve()
@@ -401,10 +415,10 @@ def normalize_catalogs(home: Path, *, apply: bool = False) -> int:
         if not path.exists():
             continue
         original = path.read_bytes()
-        parsed = _object(_read_json(path, "catalog manifest"), "catalog manifest")
-        updated = transform(parsed)
-        if updated != parsed:
-            changes.append((path, original, _json_bytes(updated)))
+        parsed = _json_object(original, "catalog manifest")
+        normalized = transform(parsed)
+        if normalized != parsed:
+            changes.append((path, original, _json_bytes(normalized)))
     if not apply or not changes:
         return len(changes)
     backup_parent = home / ".claude/backups"
@@ -421,28 +435,14 @@ def normalize_catalogs(home: Path, *, apply: bool = False) -> int:
                 output.write(original)
             if backup_file.read_bytes() != original or path.read_bytes() != original:
                 raise PreparationError("Catalog changed during backup")
-            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".codex-compat-", delete=False) as staged:
-                staged_name = staged.name
-                staged.write(updated)
-                os.fchmod(staged.fileno(), stat.S_IMODE(path.stat().st_mode))
-            try:
-                if path.read_bytes() != original:
-                    raise PreparationError("Catalog changed during normalization")
-                os.replace(staged_name, path)
-            finally:
-                if os.path.exists(staged_name):
-                    os.unlink(staged_name)
+            _replace_catalog(path, original, updated)
             installed.append((path, original, updated))
             if path.read_bytes() != updated:
                 raise PreparationError("Catalog changed after normalization")
     except BaseException:
         for path, original, updated in reversed(installed):
             if path.read_bytes() == updated:
-                with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".codex-rollback-", delete=False) as staged:
-                    staged.write(original)
-                    os.fchmod(staged.fileno(), stat.S_IMODE(path.stat().st_mode))
-                    staged_name = staged.name
-                os.replace(staged_name, path)
+                _replace_catalog(path, updated, original)
         raise
     return len(changes)
 

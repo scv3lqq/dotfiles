@@ -10,12 +10,15 @@ import os
 import stat
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
-import plugins as codex_plugins
+from codex import plugins as codex_plugins
+from codex.fixtures.files import snapshot, write
 
 SELECTION = (
     ("data@claude-plugins-official", "astronomer-data"),
@@ -31,106 +34,95 @@ HUMANIZER_BODY = b"---\r\nname: humanizer\r\n---\r\nKeep exact bytes: \xc3\xa9.\
 
 
 class CatalogCompatibilityTests(unittest.TestCase):
-    def test_missing_config_allows_read_only_preview_and_apply(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            home = Path(temporary)
-            catalog = home / '.codex/.tmp/marketplaces/claude-plugins-official/.claude-plugin/marketplace.json'
-            catalog.parent.mkdir(parents=True)
-            catalog.write_text(json.dumps({'plugins': [{'name': 'xcode', 'source': {
-                'source': 'command', 'command': 'xcrun agent plugin path --plugin-format claude'}}]}))
-            before = catalog.read_bytes()
-            self.assertEqual(codex_plugins.normalize_catalogs(home), 1)
-            self.assertEqual(catalog.read_bytes(), before)
-            self.assertFalse((home / '.claude').exists())
-            self.assertFalse((home / '.codex/config.toml').exists())
-            self.assertEqual(codex_plugins.normalize_catalogs(home, apply=True), 1)
-            self.assertEqual(json.loads(catalog.read_text())['plugins'], [])
-            self.assertFalse((home / '.codex/config.toml').exists())
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        root = self.home / ".codex/.tmp"
+        self.catalog = root / "marketplaces/claude-plugins-official/.claude-plugin/marketplace.json"
+        self.plugin = root / "plugins/plugins/ngs-analysis/.codex-plugin/plugin.json"
+        self.config = self.home / ".codex/config.toml"
+        self.xcode: dict[str, codex_plugins.JSONValue] = {"name": "xcode", "source": {
+            "source": "command", "command": "xcrun agent plugin path --plugin-format claude",
+        }}
+        self.ngs = {"name": "ngs-analysis", "interface": {
+            "defaultPrompt": ["x" * 313], "displayName": "NGS",
+        }}
 
-    def test_invalid_config_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            home = Path(temporary)
-            (home / '.codex').mkdir()
-            (home / '.codex/config.toml').write_text('[invalid')
-            with self.assertRaises(codex_plugins.tomllib.TOMLDecodeError):
-                codex_plugins.normalize_catalogs(home, apply=True)
-            self.assertFalse((home / '.claude').exists())
+    def write_catalogs(self) -> None:
+        write(self.catalog, json.dumps({"plugins": [{"name": "gopls-lsp"}, self.xcode]}))
+        write(self.plugin, json.dumps(self.ngs))
+
+    def test_staging_failure_rolls_back_both_catalogs_without_temporary_files(self) -> None:
+        self.write_catalogs()
+        before = {path: path.read_bytes() for path in (self.catalog, self.plugin)}
+        with (
+            mock.patch.object(os, "fchmod", side_effect=[None, OSError("staging failed"), None]),
+            self.assertRaisesRegex(OSError, "staging failed"),
+        ):
+            codex_plugins.normalize_catalogs(self.home, apply=True)
+        files = self.home.joinpath(".codex").rglob("*")
+        self.assertEqual({p: p.read_bytes() for p in files if p.is_file()}, before)
+
+    def test_missing_config_allows_read_only_preview_and_apply(self) -> None:
+        write(self.catalog, json.dumps({"plugins": [self.xcode]}))
+        before = snapshot(self.home)
+        self.assertEqual(codex_plugins.normalize_catalogs(self.home), 1)
+        self.assertEqual(snapshot(self.home), before)
+        self.assertEqual(codex_plugins.normalize_catalogs(self.home, apply=True), 1)
+        self.assertEqual(json.loads(self.catalog.read_bytes())["plugins"], [])
+        self.assertFalse(self.config.exists())
+
+    def test_invalid_config_or_enabled_xcode_is_rejected(self) -> None:
+        enabled = '[plugins."xcode@claude-plugins-official"]\nenabled = true\n'
+        for config, error in (("[invalid", tomllib.TOMLDecodeError),
+                              (enabled, codex_plugins.PreparationError)):
+            with self.subTest(config=config):
+                write(self.config, config)
+                with self.assertRaises(error):
+                    codex_plugins.normalize_catalogs(self.home, apply=True)
+                self.assertFalse((self.home / ".claude").exists())
 
     def test_normalization_handles_either_catalog_missing(self) -> None:
-        fixtures = (
-            ('.codex/.tmp/marketplaces/claude-plugins-official/.claude-plugin/marketplace.json',
-             {'plugins': [{'name': 'xcode', 'source': {'source': 'command',
-                          'command': 'xcrun agent plugin path --plugin-format claude'}}]}),
-            ('.codex/.tmp/plugins/plugins/ngs-analysis/.codex-plugin/plugin.json',
-             {'name': 'ngs-analysis', 'interface': {'defaultPrompt': ['x' * 313]}}),
-        )
-        for relative, value in fixtures:
-            with self.subTest(relative=relative), tempfile.TemporaryDirectory() as temporary:
-                home = Path(temporary)
-                path = home / relative
-                path.parent.mkdir(parents=True)
-                path.write_text(json.dumps(value))
-                (home / '.codex/config.toml').write_text('')
-                self.assertEqual(codex_plugins.normalize_catalogs(home, apply=True), 1)
-                self.assertEqual(codex_plugins.normalize_catalogs(home, apply=True), 0)
+        write(self.config, "")
+        for path, data in ((self.catalog, {"plugins": [self.xcode]}), (self.plugin, self.ngs)):
+            with self.subTest(path=path):
+                write(path, json.dumps(data))
+                self.assertEqual(codex_plugins.normalize_catalogs(self.home, apply=True), 1)
+                self.assertEqual(codex_plugins.normalize_catalogs(self.home, apply=True), 0)
+                path.unlink()
 
     def test_normalization_is_idempotent_and_backed_up(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            home = Path(temporary)
-            catalog = home / '.codex/.tmp/marketplaces/claude-plugins-official/.claude-plugin/marketplace.json'
-            ngs = home / '.codex/.tmp/plugins/plugins/ngs-analysis/.codex-plugin/plugin.json'
-            for path, value in ((catalog, {'plugins': [{'name': 'gopls-lsp'}, {'name': 'xcode', 'source': {'source': 'command', 'command': 'xcrun agent plugin path --plugin-format claude'}}]}),
-                                (ngs, {'name': 'ngs-analysis', 'interface': {'defaultPrompt': ['x' * 313]}})):
-                path.parent.mkdir(parents=True)
-                path.write_text(json.dumps(value))
-            config = home / '.codex/config.toml'
-            config.write_text('[plugins."gopls-lsp@claude-plugins-official"]\nenabled = true\n')
-            before = (catalog.read_bytes(), ngs.read_bytes())
-            codex_plugins.normalize_catalogs(home, apply=True)
-            after = (catalog.read_bytes(), ngs.read_bytes())
-            self.assertNotEqual(before, after)
-            backups = list((home / '.claude/backups').glob('codex-*'))
-            self.assertEqual(len(backups), 1)
-            self.assertEqual((backups[0] / 'marketplace.json').read_bytes(), before[0])
-            self.assertEqual((backups[0] / 'ngs-plugin.json').read_bytes(), before[1])
-            codex_plugins.normalize_catalogs(home, apply=True)
-            self.assertEqual((catalog.read_bytes(), ngs.read_bytes()), after)
-            self.assertEqual(len(list((home / '.claude/backups').glob('codex-*'))), 1)
-
-    def test_normalization_rejects_enabled_xcode(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            home = Path(temporary)
-            (home / '.codex').mkdir()
-            (home / '.codex/config.toml').write_text('[plugins."xcode@claude-plugins-official"]\nenabled = true\n')
-            with self.assertRaises(codex_plugins.PreparationError):
-                codex_plugins.normalize_catalogs(home, apply=True)
-            self.assertFalse((home / '.claude').exists())
+        self.write_catalogs()
+        write(self.config, '[plugins."gopls-lsp@claude-plugins-official"]\nenabled = true\n')
+        before = self.catalog.read_bytes(), self.plugin.read_bytes()
+        self.assertEqual(codex_plugins.normalize_catalogs(self.home, apply=True), 2)
+        self.assertEqual(json.loads(self.catalog.read_bytes())["plugins"], [{"name": "gopls-lsp"}])
+        interface = json.loads(self.plugin.read_bytes())["interface"]
+        self.assertLessEqual(len(interface["defaultPrompt"][0]), 128)
+        self.assertEqual(interface["displayName"], "NGS")
+        (backup,) = (self.home / ".claude/backups").glob("codex-*")
+        self.assertEqual((backup / "marketplace.json").read_bytes(), before[0])
+        self.assertEqual((backup / "ngs-plugin.json").read_bytes(), before[1])
+        after = snapshot(self.home)
+        self.assertEqual(codex_plugins.normalize_catalogs(self.home, apply=True), 0)
+        self.assertEqual(snapshot(self.home), after)
 
     def test_marketplace_removes_only_unsupported_xcode(self) -> None:
-        catalog = {"plugins": [{"name": "gopls-lsp", "source": "./gopls"},
-                               {"name": "xcode", "source": {"source": "command",
-                                "command": "xcrun agent plugin path --plugin-format claude"}},
-                               {"name": "other", "source": "./other"}]}
+        kept: list[codex_plugins.JSONValue] = [
+            {"name": "gopls-lsp", "source": "./gopls"},
+            {"name": "xcode", "source": "./plugins/xcode"},
+            {"name": "other", "source": "./other"},
+        ]
+        catalog: dict[str, codex_plugins.JSONValue] = {"plugins": [kept[0], self.xcode, *kept[1:]]}
         original = copy.deepcopy(catalog)
-        result = codex_plugins._compatible_claude_catalog(catalog)
-        self.assertEqual(result["plugins"], [original["plugins"][0], original["plugins"][2]])
+        self.assertEqual(codex_plugins._compatible_claude_catalog(catalog), {"plugins": kept})
         self.assertEqual(catalog, original)
 
-    def test_changed_xcode_source_is_preserved(self) -> None:
-        catalog = {"plugins": [{"name": "xcode", "source": "./plugins/xcode"}]}
-        self.assertEqual(codex_plugins._compatible_claude_catalog(catalog), catalog)
 
-    def test_ngs_prompt_is_shortened_without_changing_other_fields(self) -> None:
-        manifest = {"name": "ngs-analysis", "interface": {"defaultPrompt": ["x" * 313],
-                                                           "displayName": "NGS"}}
-        original = copy.deepcopy(manifest)
-        result = codex_plugins._compatible_ngs_manifest(manifest)
-        self.assertLessEqual(len(result["interface"]["defaultPrompt"][0]), 128)
-        self.assertEqual(result["interface"]["displayName"], "NGS")
-        self.assertEqual(manifest, original)
+class PluginFixture(unittest.TestCase):
+    data_skill_count = 34
 
-
-class PluginTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -153,19 +145,19 @@ class PluginTests(unittest.TestCase):
                         {"type": "command", "command": "fixture-stop --exact"},
                     ]}],
                 }
-                for index in range(34):
-                    self.write(source / f"skills/data-{index:02d}/SKILL.md", f"Skill {index}\n")
+                for index in range(self.data_skill_count):
+                    write(source / f"skills/data-{index:02d}/SKILL.md", f"Skill {index}\n")
             elif name == "humanizer":
-                self.write(source / "SKILL.md", HUMANIZER_BODY)
+                write(source / "SKILL.md", HUMANIZER_BODY)
             else:
-                self.write(source / f"skills/{name}/SKILL.md", f"Skill {name}\n")
+                write(source / f"skills/{name}/SKILL.md", f"Skill {name}\n")
             self.write_json(source / ".claude-plugin/plugin.json", manifest)
-            self.write(source / "LICENSE", f"Fixture license: {name}\n")
+            write(source / "LICENSE", f"Fixture license: {name}\n")
             records[registry_id] = [{"scope": "user", "installPath": str(source)}]
         data = self.sources["astronomer-data"]
-        self.write(data / "scripts/session.sh", "#!/bin/sh\nprintf fixture\n")
+        write(data / "scripts/session.sh", "#!/bin/sh\nprintf fixture\n")
         (data / "scripts/session.sh").chmod(0o750)
-        self.write(data / "resources/nested/example.sql", "SELECT 'fixture';\n")
+        write(data / "resources/nested/example.sql", "SELECT 'fixture';\n")
         (data / "skills/data-00/example.sql").symlink_to("../../resources/nested/example.sql")
         (data / "linked-resources").symlink_to("resources", target_is_directory=True)
         self.write_json(self.sources["0bull"] / ".mcp.json", {
@@ -176,40 +168,18 @@ class PluginTests(unittest.TestCase):
             "enabledPlugins": dict.fromkeys((item[0] for item in SELECTION), True),
             "opaque": "fixture-private-value",
         })
-        self.write(self.home / ".codex/config.toml", 'model = "fixture-model"\n')
-        self.write(self.home / ".codex/plugins/cache/keep", "Unrelated cache\n")
-        self.write(self.home / ".agents/skills/keep/SKILL.md", "Unrelated skill\n")
-
-    @staticmethod
-    def write(path: Path, content: str | bytes) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content.encode() if isinstance(content, str) else content)
+        write(self.home / ".codex/config.toml", 'model = "fixture-model"\n')
+        write(self.home / ".codex/plugins/cache/keep", "Unrelated cache\n")
+        write(self.home / ".agents/skills/keep/SKILL.md", "Unrelated skill\n")
 
     def write_json(self, path: Path, content: object) -> None:
-        self.write(path, json.dumps(content, indent=2) + "\n")
+        write(path, json.dumps(content, indent=2) + "\n")
 
     @staticmethod
-    def read_json(path: Path) -> dict[str, object]:
+    def read_json(path: Path) -> dict[str, Any]:
+        """Test inputs have different nested schemas and include deliberate type errors."""
         result = json.loads(path.read_bytes())
         assert isinstance(result, dict)
-        return result
-
-    @staticmethod
-    def snapshot(root: Path) -> dict[str, tuple[int, int, bytes | str]]:
-        result = {}
-        if not root.exists():
-            return result
-        for path in sorted(root.rglob("*")):
-            info = path.lstat()
-            if path.is_symlink():
-                content: bytes | str = str(path.readlink())
-            elif stat.S_ISREG(info.st_mode):
-                content = path.read_bytes()
-            else:
-                content = b""
-            result[path.relative_to(root).as_posix()] = (
-                info.st_mode, info.st_mtime_ns, content,
-            )
         return result
 
     def backups(self) -> list[Path]:
@@ -219,19 +189,15 @@ class PluginTests(unittest.TestCase):
         return codex_plugins.prepare_marketplace(self.home, apply=apply)
 
     def assert_rejected_without_writes(self) -> None:
-        before = self.snapshot(self.home)
+        before = snapshot(self.home)
         with self.assertRaises((ValueError, OSError)):
             self.prepare()
-        self.assertEqual(self.snapshot(self.home), before)
+        self.assertEqual(snapshot(self.home), before)
         self.assertFalse(self.destination.exists())
         self.assertEqual(self.backups(), [])
 
-    def test_preview_validates_without_any_writes(self) -> None:
-        before = self.snapshot(self.home)
-        self.assertEqual(self.prepare(apply=False), self.destination)
-        self.assertEqual(self.snapshot(self.home), before)
-        self.assertFalse(self.destination.parent.exists())
 
+class MarketplaceTests(PluginFixture):
     def test_apply_yields_exact_marketplace_and_37_skills(self) -> None:
         self.assertEqual(self.prepare(), self.destination)
         marketplace = self.read_json(self.destination / ".agents/plugins/marketplace.json")
@@ -253,6 +219,35 @@ class PluginTests(unittest.TestCase):
             *(f"data-{index:02d}" for index in range(34)),
             "0bull", "frontend-design", "humanizer",
         })
+
+    def test_wrong_skill_count_and_non_object_hooks_are_rejected(self) -> None:
+        skill = self.sources["astronomer-data"] / "skills/data-33/SKILL.md"
+        original = skill.read_bytes()
+        skill.unlink()
+        self.assert_rejected_without_writes()
+        write(skill, original)
+        path = self.sources["astronomer-data"] / ".claude-plugin/plugin.json"
+        manifest = self.read_json(path)
+        manifest["hooks"] = []
+        self.write_json(path, manifest)
+        self.assert_rejected_without_writes()
+
+
+class PluginTests(PluginFixture):
+    # Exercise the same package layout without copying 33 identical skills
+    # on every validation, backup and rollback. MarketplaceTests uses all 37.
+    data_skill_count = 1
+
+    def setUp(self) -> None:
+        super().setUp()
+        selection = tuple((key, name, 1) for key, name in SELECTION)
+        self.enterContext(mock.patch.object(codex_plugins, "SELECTION", selection))
+
+    def test_preview_validates_without_any_writes(self) -> None:
+        before = snapshot(self.home)
+        self.assertEqual(self.prepare(apply=False), self.destination)
+        self.assertEqual(snapshot(self.home), before)
+        self.assertFalse(self.destination.parent.exists())
 
     def test_data_adapter_preserves_hooks_except_cleanup_stdout(self) -> None:
         source = self.sources["astronomer-data"] / ".claude-plugin/plugin.json"
@@ -279,13 +274,15 @@ class PluginTests(unittest.TestCase):
         self.prepare()
         hooks = self.read_json(self.destination / "plugins/astronomer-data/hooks/hooks.json")
         command = hooks["hooks"]["Stop"][0]["hooks"][0]["command"]
-        uv = self.home / "bin/uv"
-        self.write(uv, "#!/bin/sh\nprintf 'Kernel not running\\n'\n"
-                       "printf 'fixture diagnostic\\n' >&2\nexit 7\n")
-        uv.chmod(0o700)
+        stub = """uv() {
+            echo 'Kernel not running'
+            echo 'fixture diagnostic' >&2
+            return 7
+        }
+        """
         result = subprocess.run(
-            ["/bin/sh", "-c", command], capture_output=True, text=True, check=False,
-            env={"HOME": str(self.home), "PATH": str(uv.parent),
+            ["/bin/sh", "-c", stub + command], capture_output=True, text=True, check=False,
+            env={"HOME": str(self.home), "PATH": str(self.home / "bin"),
                  "CLAUDE_PLUGIN_ROOT": str(self.destination / "plugins/astronomer-data")},
         )
         self.assertEqual(result.stdout, "")
@@ -304,40 +301,42 @@ class PluginTests(unittest.TestCase):
         }
         original = copy.deepcopy(hooks)
         adapted = codex_plugins._codex_data_hooks(hooks)
-        expected = copy.deepcopy(original)
+        expected: dict[str, Any] = copy.deepcopy(original)
         expected["Stop"][4]["hooks"][-1]["command"] = CODEX_CLEANUP_COMMAND
         self.assertEqual(adapted, expected)
         self.assertEqual(hooks, original)
         self.assertIsNot(adapted, hooks)
-        for malformed in (None, "opaque", {"hooks": []}):
+        malformed_stops: tuple[codex_plugins.JSONValue, ...] = (None, "opaque", {"hooks": []})
+        for malformed in malformed_stops:
             with self.subTest(stop=malformed):
-                value = {"Stop": malformed}
+                value: dict[str, codex_plugins.JSONValue] = {"Stop": malformed}
                 self.assertEqual(codex_plugins._codex_data_hooks(value), value)
 
     def test_adapter_only_refresh_creates_one_backup_then_is_idempotent(self) -> None:
-        upstream = self.snapshot(self.home / "source-packages")
+        upstream = snapshot(self.home / "source-packages")
         with mock.patch.object(codex_plugins, "_codex_data_hooks", side_effect=copy.deepcopy):
             self.prepare()
-        old = self.snapshot(self.destination)
+        old = snapshot(self.destination)
         old_marker = self.read_json(self.destination / ".codex-parity.json")
         self.prepare()
         hooks = self.read_json(self.destination / "plugins/astronomer-data/hooks/hooks.json")
         self.assertEqual(hooks["hooks"]["Stop"][0]["hooks"][0]["command"], CODEX_CLEANUP_COMMAND)
         self.assertEqual(len(self.backups()), 1)
-        self.assertEqual(self.snapshot(self.backups()[0] / "claude-parity"), old)
+        self.assertEqual(snapshot(self.backups()[0] / "claude-parity"), old)
         marker = self.read_json(self.destination / ".codex-parity.json")
         self.assertNotEqual(marker["source_sha256"], old_marker["source_sha256"])
+        current = snapshot(self.destination)
         for _, name in SELECTION[1:]:
             prefix = f"plugins/{name}/"
             self.assertEqual({key: (value[0], value[2])
-                              for key, value in self.snapshot(self.destination).items()
+                              for key, value in current.items()
                               if key.startswith(prefix)},
                              {key: (value[0], value[2])
                               for key, value in old.items() if key.startswith(prefix)})
-        self.assertEqual(self.snapshot(self.home / "source-packages"), upstream)
-        before = self.snapshot(self.home)
+        self.assertEqual(snapshot(self.home / "source-packages"), upstream)
+        before = snapshot(self.home)
         self.prepare()
-        self.assertEqual(self.snapshot(self.home), before)
+        self.assertEqual(snapshot(self.home), before)
         self.assertEqual(len(self.backups()), 1)
 
     def test_source_digest_includes_sorted_addition_paths_and_bytes(self) -> None:
@@ -374,9 +373,9 @@ class PluginTests(unittest.TestCase):
                                  (self.sources[name] / ".claude-plugin/plugin.json").read_bytes())
 
     def test_complete_resources_mcp_and_internal_symlinks_are_preserved(self) -> None:
-        before = self.snapshot(self.home / "source-packages")
+        before = snapshot(self.home / "source-packages")
         self.prepare()
-        self.assertEqual(self.snapshot(self.home / "source-packages"), before)
+        self.assertEqual(snapshot(self.home / "source-packages"), before)
         for _, name in SELECTION:
             self.assertEqual((self.destination / f"plugins/{name}/LICENSE").read_text(),
                              f"Fixture license: {name}\n")
@@ -414,14 +413,14 @@ class PluginTests(unittest.TestCase):
 
     def test_repeat_apply_leaves_all_bytes_and_mtimes_unchanged(self) -> None:
         self.prepare()
-        before = self.snapshot(self.home)
+        before = snapshot(self.home)
         self.prepare()
-        self.assertEqual(self.snapshot(self.home), before)
+        self.assertEqual(snapshot(self.home), before)
         self.assertEqual(self.backups(), [])
 
     def test_source_location_is_not_part_of_the_source_digest(self) -> None:
         self.prepare()
-        before = self.snapshot(self.destination)
+        before = snapshot(self.destination)
         source = self.sources["0bull"]
         moved = source.with_name("moved-package")
         source.rename(moved)
@@ -429,15 +428,15 @@ class PluginTests(unittest.TestCase):
         registry["plugins"]["0bull@anthropic-plugin-directory"][0]["installPath"] = str(moved)
         self.write_json(self.registry, registry)
         self.prepare()
-        self.assertEqual(self.snapshot(self.destination), before)
+        self.assertEqual(snapshot(self.destination), before)
         self.assertEqual(self.backups(), [])
 
     def test_changed_source_is_backed_up_before_atomic_replacement(self) -> None:
         self.prepare()
-        old = self.snapshot(self.destination)
+        old = snapshot(self.destination)
         old_marker = self.read_json(self.destination / ".codex-parity.json")
-        self.write(self.sources["0bull"] / "LICENSE", "Updated fixture license\n")
-        real_replace = codex_plugins.os.replace
+        write(self.sources["0bull"] / "LICENSE", "Updated fixture license\n")
+        real_replace = os.replace
 
         def assert_backup_first(source: Path, destination: Path) -> None:
             if Path(destination) == self.destination:
@@ -445,7 +444,7 @@ class PluginTests(unittest.TestCase):
                 self.assertEqual(len(backups), 1)
                 backup = backups[0]
                 self.assertRegex(backup.name, r"^codex-plugins-\d{8}T\d{6}\.\d{6}Z$")
-                self.assertEqual(self.snapshot(backup / "claude-parity"), old)
+                self.assertEqual(snapshot(backup / "claude-parity"), old)
                 for directory in (backup, backup / "claude-parity", Path(source).parent):
                     self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
                 self.assertEqual((Path(source) / "plugins/0bull/LICENSE").read_text(),
@@ -453,7 +452,7 @@ class PluginTests(unittest.TestCase):
                 self.assertEqual(Path(source).stat().st_dev, self.destination.parent.stat().st_dev)
             real_replace(source, destination)
 
-        with mock.patch.object(codex_plugins.os, "replace", side_effect=assert_backup_first):
+        with mock.patch.object(os, "replace", side_effect=assert_backup_first):
             self.prepare()
         self.assertEqual((self.destination / "plugins/0bull/LICENSE").read_text(),
                          "Updated fixture license\n")
@@ -463,65 +462,66 @@ class PluginTests(unittest.TestCase):
 
     def test_preview_with_changed_source_creates_no_backup_or_temporary_directory(self) -> None:
         self.prepare()
-        self.write(self.sources["0bull"] / "LICENSE", "Updated fixture license\n")
-        before = self.snapshot(self.home)
+        write(self.sources["0bull"] / "LICENSE", "Updated fixture license\n")
+        before = snapshot(self.home)
         self.prepare(apply=False)
-        self.assertEqual(self.snapshot(self.home), before)
+        self.assertEqual(snapshot(self.home), before)
 
     def test_failed_replacement_restores_the_previous_snapshot(self) -> None:
         self.prepare()
-        self.write(self.destination.parent / "unrelated.json", "Keep source metadata\n")
-        old = self.snapshot(self.destination)
-        self.write(self.sources["0bull"] / "LICENSE", "Updated fixture license\n")
-        real_replace = codex_plugins.os.replace
+        write(self.destination.parent / "unrelated.json", "Keep source metadata\n")
+        old = snapshot(self.destination)
+        write(self.sources["0bull"] / "LICENSE", "Updated fixture license\n")
+        real_replace = os.replace
         replacement_failed = False
 
         def fail_first_install(source: Path, destination: Path) -> None:
             nonlocal replacement_failed
             if Path(destination) == self.destination and not replacement_failed:
                 replacement_failed = True
-                self.assertEqual(self.snapshot(self.backups()[0] / "claude-parity"), old)
+                self.assertEqual(snapshot(self.backups()[0] / "claude-parity"), old)
                 self.assertTrue((Path(source) / ".agents/plugins/marketplace.json").is_file())
                 self.assertTrue((Path(source) / ".codex-parity.json").is_file())
                 raise OSError("fixture replacement failure")
             real_replace(source, destination)
 
-        with mock.patch.object(codex_plugins.os, "replace", side_effect=fail_first_install), \
+        with mock.patch.object(os, "replace", side_effect=fail_first_install), \
                 self.assertRaisesRegex(OSError, "fixture replacement failure"):
             self.prepare()
         self.assertTrue(replacement_failed)
-        self.assertEqual(self.snapshot(self.destination), old)
+        self.assertEqual(snapshot(self.destination), old)
         self.assertEqual({path.name for path in self.destination.parent.iterdir()},
                          {"claude-parity", "unrelated.json"})
         self.assertFalse((self.backups()[0] / "claude-parity").exists())
 
     def test_edited_destination_is_refused_without_overwrite(self) -> None:
         self.prepare()
-        self.write(self.destination / "plugins/0bull/LICENSE", "Local edit\n")
-        before = self.snapshot(self.home)
+        write(self.destination / "plugins/0bull/LICENSE", "Local edit\n")
+        before = snapshot(self.home)
         with self.assertRaisesRegex(ValueError, "drift|conflict"):
             self.prepare()
-        self.assertEqual(self.snapshot(self.home), before)
+        self.assertEqual(snapshot(self.home), before)
         self.assertEqual(self.backups(), [])
 
     def test_unmanaged_destination_is_refused_without_overwrite(self) -> None:
-        self.write(self.destination / "keep", "User-owned directory\n")
-        before = self.snapshot(self.home)
+        write(self.destination / "keep", "User-owned directory\n")
+        before = snapshot(self.home)
         with self.assertRaisesRegex(ValueError, "marker|managed|conflict"):
             self.prepare()
-        self.assertEqual(self.snapshot(self.home), before)
+        self.assertEqual(snapshot(self.home), before)
 
     def test_invalid_ownership_marker_is_refused(self) -> None:
         self.prepare()
         marker = self.destination / ".codex-parity.json"
+        invalid: object
         for invalid in ({"schema": 2}, [], {"schema": 1, "source_sha256": "bad",
                                           "content_sha256": "bad"}):
             with self.subTest(invalid=invalid):
                 self.write_json(marker, invalid)
-                before = self.snapshot(self.home)
+                before = snapshot(self.home)
                 with self.assertRaises(ValueError):
                     self.prepare()
-                self.assertEqual(self.snapshot(self.home), before)
+                self.assertEqual(snapshot(self.home), before)
 
     def test_disabled_plugin_is_rejected(self) -> None:
         settings = self.read_json(self.settings)
@@ -558,7 +558,7 @@ class PluginTests(unittest.TestCase):
         original = manifest.read_bytes()
         manifest.unlink()
         self.assert_rejected_without_writes()
-        self.write(manifest, original)
+        write(manifest, original)
         registry = self.read_json(self.registry)
         registry["plugins"]["humanizer-blader@anthropic-plugin-directory"][0]["installPath"] = str(
             self.home / "missing-source")
@@ -572,13 +572,14 @@ class PluginTests(unittest.TestCase):
         for path in paths:
             with self.subTest(path=path.name):
                 original = path.read_bytes()
-                self.write(path, '{"fixture-private-value": [')
+                write(path, '{"fixture-private-value": [')
                 self.assert_rejected_without_writes()
-                self.write(path, original)
+                write(path, original)
 
     def test_invalid_registry_shape_and_version_are_rejected(self) -> None:
         float_version = self.read_json(self.registry)
         float_version["version"] = 2.0
+        registry: object
         for registry in ({"version": 1, "plugins": {}}, {"version": 2, "plugins": []},
                          float_version, []):
             with self.subTest(registry=registry):
@@ -589,7 +590,7 @@ class PluginTests(unittest.TestCase):
         original = self.settings.read_bytes()
         for value in ("NaN", "Infinity", "-Infinity"):
             with self.subTest(value=value):
-                self.write(self.settings, original.replace(b'"fixture-private-value"', value.encode()))
+                write(self.settings, original.replace(b'"fixture-private-value"', value.encode()))
                 self.assert_rejected_without_writes()
 
     def test_wrong_manifest_name_or_version_is_rejected(self) -> None:
@@ -600,18 +601,6 @@ class PluginTests(unittest.TestCase):
             with self.subTest(manifest=manifest):
                 self.write_json(path, manifest)
                 self.assert_rejected_without_writes()
-
-    def test_wrong_skill_count_and_non_object_hooks_are_rejected(self) -> None:
-        skill = self.sources["astronomer-data"] / "skills/data-33/SKILL.md"
-        original = skill.read_bytes()
-        skill.unlink()
-        self.assert_rejected_without_writes()
-        self.write(skill, original)
-        path = self.sources["astronomer-data"] / ".claude-plugin/plugin.json"
-        manifest = self.read_json(path)
-        manifest["hooks"] = []
-        self.write_json(path, manifest)
-        self.assert_rejected_without_writes()
 
     def test_absolute_escaping_broken_and_cyclic_links_are_rejected(self) -> None:
         source = self.sources["humanizer"]
@@ -631,15 +620,15 @@ class PluginTests(unittest.TestCase):
             with self.subTest(label=label), contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(codex_plugins.main(["--home", str(self.home), *arguments]), 0)
                 self.assertEqual(output.getvalue(), f"{label}: {self.destination}\n")
-        self.write(self.settings, '{"fixture-private-value": [')
-        before = self.snapshot(self.home)
+        write(self.settings, '{"fixture-private-value": [')
+        before = snapshot(self.home)
         with contextlib.redirect_stderr(io.StringIO()) as errors, \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(codex_plugins.main(["--home", str(self.home), "--apply"]), 1)
         self.assertTrue(errors.getvalue().startswith("ERROR: "))
         self.assertNotIn("fixture-private-value", errors.getvalue())
         self.assertEqual(output.getvalue(), "")
-        self.assertEqual(self.snapshot(self.home), before)
+        self.assertEqual(snapshot(self.home), before)
 
 
 if __name__ == "__main__":

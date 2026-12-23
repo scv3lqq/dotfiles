@@ -42,70 +42,37 @@ esac
 [ "${CLAUDE_NOTIFY_DEBUG:-0}" = "1" ] || exec 2>/dev/null
 exec >/dev/null
 
-payload=$(cat)
-
-read_field() {
-    local key="$1"
+# Keep payload data out of shell syntax. One parser emits four NUL-delimited
+# fields. Bash strings cannot contain NUL, and command substitution used to
+# strip trailing newlines. Preserve both conventions, including for jq streams.
+read_fields() {
     if command -v jq >/dev/null 2>&1; then
-        printf '%s' "$payload" | jq -r --arg k "$key" '.[$k] // empty' 2>/dev/null
+        jq -jn '
+            [inputs?] |
+            ("hook_event_name", "message", "cwd", "transcript_path") as $key |
+            (.[] | .[$key]? // empty |
+                (if type == "string" then split("\u0000") | join("") else . end), "\n"),
+            "\u0000"
+        '
     else
-        printf '%s' "$payload" | python3 -c '
+        python3 -c '
 import json, sys
-try:
-    print(json.load(sys.stdin).get(sys.argv[1], "") or "")
-except Exception:
-    pass
-' "$key" 2>/dev/null
+payload = json.load(sys.stdin)
+for key in ("hook_event_name", "message", "cwd", "transcript_path"):
+    print(str(payload.get(key) or "").replace("\0", ""), end="\0")
+'
     fi
 }
 
-# jq shell-quotes scalar values so one parse can safely populate all fields.
-# Keep the original per-field path for complex values, NUL and multiple inputs.
-fields=""
-if command -v jq >/dev/null 2>&1; then
-    fields=$(printf '%s' "$payload" | jq -sr '
-        if length != 1 or (.[0] | type) != "object" then error("unsupported payload") else .[0] end |
-        [.hook_event_name, .message, .cwd, .transcript_path] |
-        if any(.[]; type == "object" or type == "array" or
-            (if type == "string" then contains("\u0000") else false end))
-        then error("unsupported field") else . end |
-        ["event", "message", "cwd", "transcript"] as $names |
-        to_entries[] | $names[.key] + "=" + ((.value // "") | tostring | @sh)
-    ' 2>/dev/null) || fields=""
-fi
-if [ -z "$fields" ] && ! command -v jq >/dev/null 2>&1; then
-    helper_self="$SELF"
-    helper_steps=0
-    while [ -L "$helper_self" ] && [ "$helper_steps" -lt 40 ]; do
-        helper_link=$(readlink "$helper_self" 2>/dev/null) || break
-        case "$helper_link" in
-            /*) helper_self="$helper_link" ;;
-            *) helper_self="${helper_self%/*}/$helper_link" ;;
-        esac
-        helper_steps=$((helper_steps + 1))
-    done
-    helper="${helper_self%/*}/notify_fields.py"
-    if [ -f "$helper" ]; then
-        fields=$(printf '%s' "$payload" | python3 "$helper" 2>/dev/null) || fields=""
-    fi
-fi
-if [ -n "$fields" ]; then
-    eval "$fields"
-    # Command substitution previously removed trailing newlines from each field.
-    for name in event message cwd transcript; do
-        while :; do
-            case "${!name}" in
-                *$'\n') printf -v "$name" '%s' "${!name%$'\n'}" ;;
-                *) break ;;
-            esac
-        done
-    done
-else
-    event=$(read_field hook_event_name)
-    message=$(read_field message)
-    cwd=$(read_field cwd)
-    transcript=$(read_field transcript_path)
-fi
+fields=()
+while IFS= read -r -d '' value; do
+    while [[ $value == *$'\n' ]]; do value=${value%$'\n'}; done
+    fields+=("$value")
+done < <(read_fields 2>/dev/null)
+event=${fields[0]:-}
+message=${fields[1]:-}
+cwd=${fields[2]:-$PWD}
+transcript=${fields[3]:-}
 
 # Headless runs (claude -p, SDK) inherit TMUX_PANE but nobody is waiting on them.
 if [ "$agent" = claude ]; then
@@ -160,7 +127,6 @@ PY
 }
 
 [ "$agent" = claude ] && [ "$event" = "Stop" ] && has_pending_tasks && exit 0
-[ -n "$cwd" ] || cwd="$PWD"
 
 # Shared Codex daemons inherit a pane environment that may belong to another client.
 pane_is_origin() {

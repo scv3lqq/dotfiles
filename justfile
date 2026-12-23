@@ -1,16 +1,18 @@
-check:
-    /bin/bash -n install.sh
-    zsh -n zsh/.zshrc zsh/.zprofile zsh/aliases.zsh
-    python3 -B codex/run_tests.py
-    python3 -B -m unittest claude.hooks.tests.test_notify_fields claude.hooks.tests.test_runner_tmux_isolation claude.hooks.tests.test_launch_fixture_isolation claude.hooks.tests.test_fixture_code_cache claude.hooks.tests.test_inbox_ps_protocol
-    python3 -B codex/check.py
-    python3 -B -m unittest discover -s claude/skills/feature -p 'test_plan_edits.py'
+[parallel]
+check: check-fast _codex _hooks _tmux
 
-# Quick feedback only; `just check` remains the full required gate.
+_codex:
+    python3 -EB -m unittest discover -q -s codex
+
+_hooks:
+    python3 -EB -m unittest discover -q -s claude/hooks/tests
+
+_tmux:
+    python3 -EB -m unittest discover -q -s tmux/tests
+
+# Quick feedback only. The full check also runs the integration tests.
 check-fast:
-    /bin/bash -n install.sh
-    zsh -n zsh/.zshrc zsh/.zprofile zsh/aliases.zsh
-    /bin/bash -n claude/hooks/notify.sh
-    /bin/bash -n tmux/agent-inbox.sh
-    python3 -B codex/check.py
-    python3 -B -m unittest discover -s claude/skills/feature -p 'test_plan_edits.py'
+    @for file in install.sh .githooks/pre-commit claude/bin/*.sh claude/hooks/*.sh claude/hooks/tests/*.sh tmux/*.sh; do /bin/bash -n "$file" || exit 1; done
+    @for file in zsh/.zshrc zsh/.zprofile zsh/aliases.zsh; do zsh -fn "$file" || exit 1; done
+    python3 -EB codex/check.py
+    python3 -EB -m unittest discover -s claude/skills/feature

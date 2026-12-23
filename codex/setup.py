@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import os
 import platform
@@ -21,9 +20,9 @@ ROLES = ("implementer", "plan-reviewer", "acceptance-validator", "skill-dry-run"
 THEME = "ayu-claude"
 MAIN_DEFAULTS = (("model", "gpt-6.3-astra"), ("model_reasoning_effort", "xhigh"))
 DEFAULTS = (
-    ("tui", (("theme", THEME),)),
-    ("agents", (("default_subagent_reasoning_effort", "medium"),)),
-    ("analytics", (("enabled", False),)),
+    ("tui", "theme", THEME),
+    ("agents", "default_subagent_reasoning_effort", "medium"),
+    ("analytics", "enabled", False),
 )
 
 
@@ -37,49 +36,49 @@ class Link:
     destination: Path
 
 
-def config_defaults(original: bytes) -> bytes:
-    """Insert only missing keys and verify the resulting TOML against the original."""
+def parse_config(original: bytes) -> tuple[str, dict[str, object], str]:
+    """Keep the original text and line endings alongside the parsed settings."""
     try:
         text = original.decode("utf-8")
-        expected = tomllib.loads(text)
+        return text, tomllib.loads(text), "\r\n" if "\r\n" in text else "\n"
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise SetupError("config.toml is not valid UTF-8 TOML") from error
 
-    newline = "\r\n" if "\r\n" in text else "\n"
+
+def config_defaults(original: bytes) -> bytes:
+    """Insert only missing keys and verify the resulting TOML against the original."""
+    text, expected, newline = parse_config(original)
     # Treat a partial model selection as intentional. Another model may not support xhigh.
     if not any(key in expected for key, _ in MAIN_DEFAULTS):
         expected.update(MAIN_DEFAULTS)
         prefix = newline.join(f"{key} = {json.dumps(value)}" for key, value in MAIN_DEFAULTS)
         text = prefix + newline + (newline + text if text else "")
 
-    for table, defaults in DEFAULTS:
+    for table, key, default in DEFAULTS:
         headers = list(re.finditer(
             rf"^[ \t]*\[{table}\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)", text, re.MULTILINE
         ))
-        if len(headers) != int(table in expected) or not isinstance(expected.get(table, {}), dict):
+        fields = expected.get(table, {})
+        if len(headers) != int(table in expected) or not isinstance(fields, dict):
             raise SetupError(f"config.toml: expected one literal [{table}] table")
         if not headers:
+            expected[table] = fields
             if text and not text.endswith("\n"):
                 text += newline
             text += (newline if text else "") + f"[{table}]{newline}"
         offset = headers[0].end() if headers else len(text)
-        fields = expected.setdefault(table, {})
         if table == "agents" and "default_subagent_model" in fields:
             model = fields["default_subagent_model"]
             if not isinstance(model, str) or "\n" in model:
                 raise SetupError("config.toml: unsupported value for agents.default_subagent_model")
-        additions = []
-        for key, default in defaults:
-            if key in fields:
-                value = fields[key]
-                if not isinstance(value, type(default)) or "\n" in str(value):
-                    raise SetupError(f"config.toml: unsupported value for {table}.{key}")
-                continue
-            fields[key] = default
-            additions.append(f"{key} = {json.dumps(default)}{newline}")
-        if additions:
-            separator = "" if text[:offset].endswith("\n") else newline
-            text = text[:offset] + separator + "".join(additions) + text[offset:]
+        if key in fields:
+            value = fields[key]
+            if not isinstance(value, type(default)) or "\n" in str(value):
+                raise SetupError(f"config.toml: unsupported value for {table}.{key}")
+            continue
+        fields[key] = default
+        separator = "" if text[:offset].endswith("\n") else newline
+        text = text[:offset] + f"{separator}{key} = {json.dumps(default)}{newline}" + text[offset:]
 
     try:
         actual = tomllib.loads(text)
@@ -92,16 +91,10 @@ def config_defaults(original: bytes) -> bytes:
 
 def agent_registry_config(original: bytes, registrations: tuple[tuple[str, str, str], ...]) -> bytes:
     """Append missing managed registrations without changing existing metadata."""
-    try:
-        text = original.decode("utf-8")
-        parsed = tomllib.loads(text)
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        raise SetupError("config.toml is not valid UTF-8 TOML") from error
-    expected = copy.deepcopy(parsed)
+    text, expected, newline = parse_config(original)
     agents = expected.get("agents", {})
     if not isinstance(agents, dict):
         raise SetupError("config.toml: agents must be a table")
-    newline = "\r\n" if "\r\n" in text else "\n"
     additions = []
     for name, path, description in registrations:
         if name in agents:
@@ -127,9 +120,8 @@ def agent_registry_config(original: bytes, registrations: tuple[tuple[str, str, 
 
 
 def desired_links(home: Path, repo: Path, system: str) -> list[Link]:
-    links = [Link(repo / f"codex/agents/{role}.toml", home / f".codex/agents/{role}.toml")
-             for role in ROLES]
-    links.append(Link(repo / f"codex/themes/{THEME}.tmTheme", home / f".codex/themes/{THEME}.tmTheme"))
+    theme = f"themes/{THEME}.tmTheme"
+    links = [Link(repo / "codex" / theme, home / ".codex" / theme)]
     skills = repo / "claude/skills"
     if not skills.is_dir():
         raise SetupError("The repository has no claude/skills directory")
@@ -219,10 +211,15 @@ def configure(home: Path, *, apply: bool = False, repo_root: Path | None = None,
     original = config_target.read_bytes() if config_target.exists() else None
     updated = config_defaults(original or b"")
     links = desired_links(home, repo, system or platform.system())
-    role_links = links[:len(ROLES)]
+    # Roles are registered in config.toml. Old managed symlinks are removal
+    # candidates only and must never enter the installation list.
+    role_links = [Link(repo / f"codex/agents/{role}.toml", home / f".codex/agents/{role}.toml")
+                  for role in ROLES]
     registrations = []
     for link in role_links:
-        if (link.destination.exists() or link.destination.is_symlink()) and not is_correct_link(link):
+        if not link.source.exists():
+            raise SetupError(f"Missing source: {link.source.relative_to(repo)}")
+        if os.path.lexists(link.destination) and not is_correct_link(link):
             continue
         role = link.source.stem
         try:
@@ -234,7 +231,6 @@ def configure(home: Path, *, apply: bool = False, repo_root: Path | None = None,
             raise SetupError(f"Missing description for {role}")
         registrations.append((role, str(link.source.resolve()), description))
     updated = agent_registry_config(updated, tuple(registrations))
-    links = links[len(ROLES):]
     guidance = Link(repo / "codex/AGENTS.md", home / ".codex/AGENTS.md")
     if not guidance.source.is_file():
         raise SetupError("Missing source: codex/AGENTS.md")

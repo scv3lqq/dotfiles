@@ -1,5 +1,74 @@
 # Check latency measurements
 
+## Current gate, 2026-12-23
+
+The starting checkout at `c884a6a` ran 175 Codex tests, 17 hook and fixture
+tests and four plan editing tests. The older 192-test Codex count below
+belongs to a different revision. The current gate runs 84 Codex, 23 hook,
+33 tmux and four plan editing tests. See [verification](../README.md#verifying-config-changes)
+for the commands.
+
+| Command | First run (s) | Three consecutive runs (s) | Median (min to max, s) |
+|---|---:|---|---|
+| Before `just check-fast` | 0.19 | 0.15, 0.18, 0.15 | 0.15 (0.15 to 0.18) |
+| After `just check-fast` | 0.17 | 0.17, 0.20, 0.17 | 0.17 (0.17 to 0.20) |
+| Before `just check` | 18.92 | 14.19, 14.97, 12.48 | 14.19 (12.48 to 14.97) |
+| After `just check` | 2.18 | 2.15, 2.18, 2.18 | 2.18 (2.15 to 2.18) |
+
+All commands passed on macOS 26.5.1 arm64 with Python 3.15.2, just 1.59.0,
+tmux 3.8 and jq 1.8.2. Each series used `/usr/bin/time -p` around separate
+invocations with output redirected to files. Use a temporary home and a
+fresh private `TMPDIR`, unset `TMUX` and `TMUX_PANE`, and run the fast
+command four times followed by the full command four times. Record the
+first run separately. The fast command never used the fixture cache.
+The first full run started with an empty fixture cache in both series.
+The new suite creates no persistent cache. OS caches and background load
+were uncontrolled.
+
+### Cost and coverage
+
+One separate sequential profile timed each test and direct Python
+`subprocess.run` call. Times include child work. Nested processes were
+not counted separately. Excluding the four plan tests, the sequential
+suite took 23.74 s before and 4.10 s after. These times differ from the
+parallel wall times above.
+
+| Group | Before (s) | After (s) | Change |
+|---|---:|---:|---|
+| Runner | 4.63 | Removed | Standard discovery and parallel recipe dependencies replace worker management and its tests. |
+| Pane state | 3.67 | 0.90 | One private server, fresh sessions, one query per option snapshot. |
+| Notifications | 3.37 | 1.01 | Bash command substitutes and a single JSON parser per invocation. |
+| Inbox | 2.90 | 0.55 | One synthetic process table and grouped pane cases. |
+| Picker | 2.13 | 0.19 | Test the lifecycle in the hook suite and rendering from synthetic rows. |
+| Plugin packages | 2.11 | 0.81 | Keep the exact 37-skill installation and count rejection. Use small packages for validation and rollback. |
+
+The old synthetic picker lifecycle alone took 1.70 s. The two slowest
+runner tests spent about 1.2 s each testing process cleanup. The new
+slowest cases exercise notification payloads (0.44 s) and the real
+pane lifecycle (0.32 s). The picker and pane tests made 180 direct tmux
+calls before and 27 after. The isolated UI check exercised fzf with
+`send-keys` and `capture-pane -ep`.
+
+The old and new hooks produced identical notification calls for 87 inputs
+per parser. Fourteen folded and expanded inbox renders matched byte for
+byte. Eight separate changes in a temporary checkout all made `just check`
+exit 1, covering invalid zsh syntax, a pinned agent model with Python
+optimization enabled, missing launch isolation, report permissions, pane
+ownership, the five-second freshness boundary, failed staging cleanup
+and a newly discovered test with a broken import.
+
+Physical source lines went from 10,829 to 10,748 for scripts and programs,
+and from 4,579 to 2,686 for tests and infrastructure. Counts include blank
+lines and comments. The test count includes the justfile, runner, fixtures
+and tests outside the old gate. Production counts include Python, shell,
+Lua, Swift, C, JS, MJS, TSX, jq, zsh startup files and the pre-commit hook.
+Both counts exclude symlink aliases and unrelated untracked files.
+
+## Historical experiments
+
+All sections below describe earlier revisions, including superseded
+runner and cache experiments. Their commands and counts are historical.
+
 Measurements on macOS 26.5.1 arm64, Python 3.15.2, tmux 3.8 and codex-cli 0.167.1 use `time.monotonic_ns()`. Times are elapsed, not CPU time. Test commands ran sequentially; first means a fresh process and fixture, followed by warm runs. OS caches were not evicted. Concurrent workloads were uncontrolled and baseline load was not recorded.
 
 ## Test gates

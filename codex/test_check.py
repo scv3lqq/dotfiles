@@ -3,57 +3,53 @@
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
-CHECK = Path(__file__).with_name("check.py")
+from codex import check
+
+NAME = 'name = "go-code-reviewer"\n'
+EFFORT = 'model_reasoning_effort = "high"\n'
 
 
 class ReviewerCheckTests(unittest.TestCase):
-    def run_reviewer(self, content: str | None) -> subprocess.CompletedProcess[str]:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "reviewer.toml"
-            if content is not None:
-                path.write_text(content)
-            return subprocess.run(
-                [sys.executable, "-B", str(CHECK), "--reviewer", str(path)],
-                capture_output=True, text=True, check=False,
-            )
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "reviewer.toml"
 
-    def test_valid_reviewer(self) -> None:
-        result = self.run_reviewer(
-            'name = "go-code-reviewer"\n'
-            'model_reasoning_effort = "high"\n'
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_cli_enforces_model_inheritance(self) -> None:
+        for extra in ("", 'model = "custom"\n'):
+            with self.subTest(extra=extra):
+                self.path.write_text(NAME + EFFORT + extra)
+                result = subprocess.run(
+                    [sys.executable, "-EB", check.__file__, "--reviewer", str(self.path)],
+                    capture_output=True,
+                    check=False,
+                    text=True,
+                )
+                if extra:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("reviewer must inherit", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("external Go reviewer", result.stdout)
 
     def test_invalid_reviewer(self) -> None:
-        valid = {
-            "name": 'name = "go-code-reviewer"',
-            "effort": 'model_reasoning_effort = "high"',
-        }
-        for field, value in valid.items():
-            for replacement in (None, value.replace('"', '"wrong-', 1)):
-                with self.subTest(field=field, replacement=replacement):
-                    values = dict(valid)
-                    if replacement is None:
-                        del values[field]
-                    else:
-                        values[field] = replacement
-                    result = self.run_reviewer("\n".join(values.values()))
-                    self.assertNotEqual(result.returncode, 0)
-
-    def test_reviewer_rejects_a_pinned_model(self) -> None:
-        result = self.run_reviewer(
-            'name = "go-code-reviewer"\nmodel = "custom"\nmodel_reasoning_effort = "high"\n'
-        )
-        self.assertNotEqual(result.returncode, 0)
+        for content in (
+            NAME,
+            EFFORT,
+            NAME + 'model_reasoning_effort = "low"',
+            'name = "wrong"\n' + EFFORT,
+        ):
+            with self.subTest(content=content), self.assertRaises(AssertionError):
+                self.path.write_text(content)
+                check.check_reviewer(self.path)
 
     def test_missing_and_malformed_reviewer(self) -> None:
-        for content in (None, "invalid = ["):
-            with self.subTest(content=content):
-                self.assertNotEqual(self.run_reviewer(content).returncode, 0)
-
-
-if __name__ == "__main__":
-    unittest.main()
+        with self.assertRaises(FileNotFoundError):
+            check.check_reviewer(self.path)
+        self.path.write_text("invalid = [")
+        with self.assertRaises(tomllib.TOMLDecodeError):
+            check.check_reviewer(self.path)

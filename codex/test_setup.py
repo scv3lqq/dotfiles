@@ -11,7 +11,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import setup as codex_setup
+from codex import setup as codex_setup
+from codex.fixtures.files import snapshot, write
 
 SKILLS = (
     "anki", "anki-addon", "anki-grammar", "cc-settings", "feature",
@@ -35,41 +36,20 @@ class SetupTests(unittest.TestCase):
         self.repo = self.root / "source"
         self.home = self.root / "home"
         self.config = self.home / ".codex/config.toml"
-        self.write(self.repo / "codex/AGENTS.md", "Fixture guidance\n")
-        self.write(self.repo / "codex/themes/ayu-claude.tmTheme", "Fixture theme\n")
+        write(self.repo / "codex/AGENTS.md", "Fixture guidance\n")
+        write(self.repo / "codex/themes/ayu-claude.tmTheme", "Fixture theme\n")
         for role in ROLES:
-            self.write(self.repo / f"codex/agents/{role}.toml", f'name = "{role}"\ndescription = "Fixture {role}"\n')
+            write(self.repo / f"codex/agents/{role}.toml", f'name = "{role}"\ndescription = "Fixture {role}"\n')
         for skill in SKILLS:
-            self.write(self.repo / f"claude/skills/{skill}/SKILL.md", f"Source {skill}\n")
+            write(self.repo / f"claude/skills/{skill}/SKILL.md", f"Source {skill}\n")
         for skill in ("feature", "retro"):
-            self.write(self.repo / f"codex/skills/{skill}/SKILL.md", f"Adapter {skill}\n")
-
-    @staticmethod
-    def write(path: Path, text: str) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(text.encode())
+            write(self.repo / f"codex/skills/{skill}/SKILL.md", f"Adapter {skill}\n")
 
     def configure(self, *, apply: bool = True, system: str = "Darwin") -> str:
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             codex_setup.configure(self.home, apply=apply, repo_root=self.repo, system=system)
         return output.getvalue()
-
-    def snapshot(self) -> dict[str, tuple[int, int, bytes | str]]:
-        if not self.home.exists():
-            return {}
-        result: dict[str, tuple[int, int, bytes | str]] = {}
-        for path in sorted(self.home.rglob("*")):
-            info = path.lstat()
-            content: bytes | str
-            if path.is_symlink():
-                content = str(path.readlink())
-            elif path.is_file():
-                content = path.read_bytes()
-            else:
-                content = b""
-            result[str(path.relative_to(self.home))] = (info.st_mode, info.st_mtime_ns, content)
-        return result
 
     def backups(self) -> list[Path]:
         return sorted((self.home / ".claude/backups").glob("codex-*"))
@@ -85,7 +65,7 @@ class SetupTests(unittest.TestCase):
         paths = (self.home / ".codex/.tmp/marketplaces/claude-plugins-official/.claude-plugin/marketplace.json",
                  self.home / ".codex/.tmp/plugins/plugins/ngs-analysis/.codex-plugin/plugin.json")
         for path in paths:
-            self.write(path, "{}")
+            write(path, "{}")
         with mock.patch("subprocess.run") as run:
             self.configure(apply=False)
             self.configure()
@@ -112,7 +92,7 @@ class SetupTests(unittest.TestCase):
             codex_setup.config_defaults(b'analytics = { enabled = true }\n')
 
     def test_configure_disables_analytics(self) -> None:
-        self.write(self.config, 'model = "fixture-model"\n')
+        write(self.config, 'model = "fixture-model"\n')
         self.configure()
         self.assertIs(tomllib.loads(self.config.read_text())["analytics"]["enabled"], False)
 
@@ -145,23 +125,23 @@ class SetupTests(unittest.TestCase):
                             f'[agents.implementer]\nconfig_file = "{path}/../implementer.toml"',
                             '[agents.implementer]\nconfig_file = "/other.toml"'):
             with self.subTest(declaration=declaration):
-                self.write(self.config, '[agents]\n' + declaration + '\n')
-                before = self.snapshot()
+                write(self.config, '[agents]\n' + declaration + '\n')
+                before = snapshot(self.home)
                 with self.assertRaisesRegex(codex_setup.SetupError, 'conflicting registry for implementer'):
                     self.configure()
-                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(snapshot(self.home), before)
                 self.assertEqual(self.backups(), [])
 
     def test_invalid_role_description_fails_before_writes(self) -> None:
         role = self.repo / "codex/agents/implementer.toml"
         for content in ('name = "implementer"\n', 'description = 2\n', 'description = ""\n'):
             with self.subTest(content=content):
-                self.write(role, content)
-                self.write(self.config, 'model = "keep"\n')
-                before = self.snapshot()
+                write(role, content)
+                write(self.config, 'model = "keep"\n')
+                before = snapshot(self.home)
                 with self.assertRaisesRegex(codex_setup.SetupError, 'Missing description for implementer'):
                     self.configure()
-                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(snapshot(self.home), before)
                 self.assertEqual(self.backups(), [])
 
     def test_preview_does_not_create_home(self) -> None:
@@ -204,7 +184,7 @@ class SetupTests(unittest.TestCase):
         destination.parent.mkdir(parents=True)
         destination.symlink_to(source)
         unrelated = self.home / 'unrelated.toml'
-        self.write(unrelated, 'user data')
+        write(unrelated, 'user data')
         correct = codex_setup.is_correct_link
 
         def replace_after_check(link: codex_setup.Link) -> bool:
@@ -228,16 +208,16 @@ class SetupTests(unittest.TestCase):
         link.symlink_to(target)
         self.configure()
         self.assertFalse(link.is_symlink())
-        before = self.snapshot()
+        before = snapshot(self.home)
         self.configure()
-        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(snapshot(self.home), before)
         self.assertEqual(self.backups(), [])
 
     def test_preview_preserves_existing_state_and_does_not_print_config(self) -> None:
-        self.write(self.config, 'model = "fixture-model"\nopaque = "fixture-private-value"\n')
-        before = self.snapshot()
+        write(self.config, 'model = "fixture-model"\nopaque = "fixture-private-value"\n')
+        before = snapshot(self.home)
         output = self.configure(apply=False)
-        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(snapshot(self.home), before)
         self.assertNotIn("fixture-private-value", output)
 
     def test_preview_reports_only_managed_role_links_to_remove(self) -> None:
@@ -245,11 +225,11 @@ class SetupTests(unittest.TestCase):
             link = self.home / f'.codex/agents/{role}.toml'
             link.parent.mkdir(parents=True, exist_ok=True)
             link.symlink_to(self.repo / f'codex/agents/{role}.toml')
-        self.write(self.home / '.codex/agents/skill-dry-run.toml', 'foreign')
-        before = self.snapshot()
+        write(self.home / '.codex/agents/skill-dry-run.toml', 'foreign')
+        before = snapshot(self.home)
         output = self.configure(apply=False)
         self.assertIn('2 managed role links to remove', output)
-        self.assertEqual(before, self.snapshot())
+        self.assertEqual(before, snapshot(self.home))
 
     def test_first_run_installs_exact_sources_and_private_config(self) -> None:
         self.configure()
@@ -280,7 +260,7 @@ class SetupTests(unittest.TestCase):
                   'theme = "old" # Keep this comment\r\nanimations = false\r\n'
                   '[tui.model_availability_nux]\r\nfixture = 4\r\n'
                   '[other]\r\ntheme = "keep"\r\n')
-        self.write(self.config, before)
+        write(self.config, before)
         self.config.chmod(0o640)
         self.configure()
         self.assertEqual(self.config.read_bytes(), before.encode() + (AGENTS + ANALYTICS + self.registry()).replace('\n', '\r\n').encode())
@@ -293,20 +273,20 @@ class SetupTests(unittest.TestCase):
 
     def test_adds_theme_to_existing_table_without_changing_other_lines(self) -> None:
         before = 'model = "fixture-model"\n[tui]\nanimations = false\n[other]\nx = 1\n'
-        self.write(self.config, before)
+        write(self.config, before)
         self.configure()
         self.assertEqual(self.config.read_text(), before.replace('[tui]\n',
                                                                  '[tui]\ntheme = "ayu-claude"\n') + AGENTS + ANALYTICS + self.registry())
 
     def test_adds_missing_table_and_preserves_original_without_final_newline(self) -> None:
         before = 'model = "fixture-model"\napproval_policy = "on-request"'
-        self.write(self.config, before)
+        write(self.config, before)
         self.configure()
         self.assertEqual(self.config.read_text(), before + '\n\n[tui]\ntheme = "ayu-claude"\n' + AGENTS + ANALYTICS + self.registry())
 
     def test_quoted_theme_key_is_supported(self) -> None:
         before = "[tui]\n  'theme' = 'old' # keep\n"
-        self.write(self.config, before)
+        write(self.config, before)
         self.configure()
         self.assertEqual(self.config.read_text(), MAIN + before + AGENTS + ANALYTICS + self.registry())
 
@@ -343,38 +323,38 @@ class SetupTests(unittest.TestCase):
         self.assertIn(b"max_threads = 2\n", result)
 
     def test_preview_reports_config_update(self) -> None:
-        self.write(self.config, '[tui]\ntheme = "ayu-claude"\n')
+        write(self.config, '[tui]\ntheme = "ayu-claude"\n')
         output = self.configure(apply=False)
         self.assertIn("config update", output)
         self.assertNotIn("CLI theme update", output)
 
     def test_repeat_apply_is_byte_and_metadata_identical(self) -> None:
-        self.write(self.config, 'model = "fixture-model"\nmodel_reasoning_effort = "high"\n'
+        write(self.config, 'model = "fixture-model"\nmodel_reasoning_effort = "high"\n'
                                 'developer_instructions = "custom"\n[mcp_servers.test]\ncommand = "tool"\n')
         original = tomllib.loads(self.config.read_text())
         self.configure()
         installed = tomllib.loads(self.config.read_text())
         for key, value in original.items():
             self.assertEqual(installed[key], value)
-        before = self.snapshot()
+        before = snapshot(self.home)
         self.configure()
-        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(snapshot(self.home), before)
         self.assertEqual(self.backups(), [])
 
     def test_unmanaged_guidance_stops_setup_before_writes(self) -> None:
-        self.write(self.config, 'model = "fixture-model"\n')
-        self.write(self.home / ".codex/AGENTS.md", "Prior guidance\n")
-        before = self.snapshot()
+        write(self.config, 'model = "fixture-model"\n')
+        write(self.home / ".codex/AGENTS.md", "Prior guidance\n")
+        before = snapshot(self.home)
         with self.assertRaisesRegex(codex_setup.SetupError, "AGENTS.md"):
             self.configure()
-        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(snapshot(self.home), before)
 
     def test_setup_preserves_a_concurrent_config_edit(self) -> None:
-        self.write(self.config, 'model = "initial"\n')
+        write(self.config, 'model = "initial"\n')
         desired_links = codex_setup.desired_links
 
         def edit_config(home: Path, repo: Path, system: str) -> list[codex_setup.Link]:
-            self.write(self.config, 'model = "updated"\n')
+            write(self.config, 'model = "updated"\n')
             return desired_links(home, repo, system)
 
         with (
@@ -388,22 +368,22 @@ class SetupTests(unittest.TestCase):
     def test_upgrade_relinks_only_the_managed_shared_skill(self) -> None:
         shared = self.repo / "claude/skills/work-report"
         native = self.repo / "codex/skills/work-report"
-        self.write(shared / "SKILL.md", "Shared template\n")
+        write(shared / "SKILL.md", "Shared template\n")
         self.configure()
         link = self.home / ".agents/skills/work-report"
         self.assertEqual(link.readlink(), shared)
-        self.write(native / "SKILL.md", "Explicit reports only\n")
+        write(native / "SKILL.md", "Explicit reports only\n")
         self.configure(apply=False)
         self.assertEqual(link.readlink(), shared)
         self.configure()
         self.assertEqual(link.readlink(), native)
-        before = self.snapshot()
+        before = snapshot(self.home)
         self.configure()
-        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(snapshot(self.home), before)
         self.assertEqual(self.backups(), [])
 
         other = self.home / "other/work-report"
-        self.write(other / "SKILL.md", "External skill\n")
+        write(other / "SKILL.md", "External skill\n")
         link.unlink()
         link.symlink_to(other)
         self.configure()
@@ -413,11 +393,11 @@ class SetupTests(unittest.TestCase):
         skill = self.home / ".agents/skills/feature/SKILL.md"
         agent = self.home / ".codex/agents/implementer.toml"
         unrelated = self.home / ".codex/agents/go-code-reviewer.toml"
-        self.write(skill, "user-owned")
-        self.write(agent, "user-agent")
-        self.write(unrelated, "existing-reviewer")
+        write(skill, "user-owned")
+        write(agent, "user-agent")
+        write(unrelated, "existing-reviewer")
         other_theme = self.home / "other.tmTheme"
-        self.write(other_theme, "user-theme")
+        write(other_theme, "user-theme")
         theme = self.home / ".codex/themes/ayu-claude.tmTheme"
         theme.parent.mkdir(parents=True)
         theme.symlink_to(other_theme)
@@ -434,7 +414,7 @@ class SetupTests(unittest.TestCase):
 
     def test_existing_config_symlink_is_preserved(self) -> None:
         target = self.home / "config-source/live.toml"
-        self.write(target, 'model = "fixture-model"\n')
+        write(target, 'model = "fixture-model"\n')
         target.chmod(0o640)
         self.config.parent.mkdir(parents=True)
         self.config.symlink_to(target)
@@ -447,14 +427,14 @@ class SetupTests(unittest.TestCase):
 
     def test_foreign_guidance_symlink_is_preserved(self) -> None:
         target = self.home / "prior-guidance.md"
-        self.write(target, "Prior linked guidance\n")
+        write(target, "Prior linked guidance\n")
         guidance = self.home / ".codex/AGENTS.md"
         guidance.parent.mkdir(parents=True)
         guidance.symlink_to(target)
-        before = self.snapshot()
+        before = snapshot(self.home)
         with self.assertRaisesRegex(codex_setup.SetupError, "AGENTS.md"):
             self.configure()
-        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(snapshot(self.home), before)
 
     def test_invalid_and_unsupported_config_fail_before_any_writes(self) -> None:
         for config in ('model = [', 'model = "a"\nmodel = "b"\n',
@@ -466,28 +446,28 @@ class SetupTests(unittest.TestCase):
                        'description = """text\n[agents]\ntext"""\n',
                        '[tui]\ntheme = """old\ntheme"""\n'):
             with self.subTest(config=config):
-                self.write(self.config, config)
-                before = self.snapshot()
+                write(self.config, config)
+                before = snapshot(self.home)
                 with self.assertRaises(codex_setup.SetupError):
                     self.configure()
-                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(snapshot(self.home), before)
                 self.assertEqual(self.backups(), [])
 
     def test_invalid_config_cli_returns_nonzero_without_writes(self) -> None:
-        self.write(self.config, "model = [")
-        before = self.snapshot()
+        write(self.config, "model = [")
+        before = snapshot(self.home)
         with mock.patch.object(codex_setup, "REPO_ROOT", self.repo), \
                 contextlib.redirect_stderr(io.StringIO()) as errors:
             result = codex_setup.main(["--home", str(self.home), "--apply"])
         self.assertNotEqual(result, 0)
         self.assertIn("config.toml", errors.getvalue())
-        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(snapshot(self.home), before)
 
     def test_native_skills_are_discovered_once_and_respect_platform(self) -> None:
         native = self.repo / "codex/skills"
-        self.write(native / "engineering-defaults/SKILL.md", "Native defaults\n")
-        self.write(native / "mac-native/SKILL.md", "Native macOS tool\n")
-        self.write(native / "resources/README.md", "Supporting files only\n")
+        write(native / "engineering-defaults/SKILL.md", "Native defaults\n")
+        write(native / "mac-native/SKILL.md", "Native macOS tool\n")
+        write(native / "resources/README.md", "Supporting files only\n")
         for system in ("Darwin", "Linux"):
             with self.subTest(system=system):
                 links = codex_setup.desired_links(self.home, self.repo, system)
@@ -499,9 +479,9 @@ class SetupTests(unittest.TestCase):
         self.configure()
         installed = self.home / ".agents/skills/engineering-defaults"
         self.assertEqual(installed.readlink(), native / "engineering-defaults")
-        before = self.snapshot()
+        before = snapshot(self.home)
         self.configure()
-        self.assertEqual(before, self.snapshot())
+        self.assertEqual(before, snapshot(self.home))
 
     def test_linux_excludes_only_mac_skills(self) -> None:
         self.configure(system="Linux")
