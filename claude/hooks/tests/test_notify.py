@@ -1,6 +1,5 @@
 """Desktop alerts with isolated commands and synthetic transcripts."""
 
-import json
 import os
 import shlex
 from pathlib import Path
@@ -23,15 +22,14 @@ class NotificationTests(ShellFixture):
             link.symlink_to(NOTIFY)
 
     def notify(
-        self, *args: str, script: Path = NOTIFY, event: str = "Stop", transcript: Path | None = None
+        self, *args: str, script: Path = NOTIFY, event: str = "Stop", **fields: object
     ) -> None:
         payload: dict[str, object] = {
             "hook_event_name": event,
             "cwd": "/work/demo",
             "message": "Fixture answer",
+            **fields,
         }
-        if transcript:
-            payload["transcript_path"] = str(transcript)
         result = self.run_script(script, *args, payload=payload)
         self.assertEqual(result, "")
 
@@ -214,28 +212,19 @@ class NotificationTests(ShellFixture):
         self.assert_notification("Codex: готово", "codex-%7")
 
     def test_pending_task_guard_only_applies_to_claude(self) -> None:
+        tasks = [{"type": "subagent"}]
+        self.notify("--agent", "claude", background_tasks=tasks)
+        self.assertEqual(self.calls("terminal-notifier"), [])
+        self.notify("--agent", "codex", background_tasks=tasks)
+        self.assert_notification("Codex: готово", "codex-%7")
+
+    def test_completed_tasks_do_not_silence_later_turns(self) -> None:
         transcript = self.home / "transcript.jsonl"
         transcript.write_text(
-            json.dumps(
-                {
-                    "type": "user",
-                    "message": {
-                        "content": [
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": "fixture-task",
-                                "content": "Async agent launched",
-                            }
-                        ]
-                    },
-                }
-            )
-            + "\n"
+            '{"message":{"content":[{"type":"tool_result","content":"Async agent launched"}]}}'
         )
-        self.notify("--agent", "claude", transcript=transcript)
-        self.assertEqual(self.calls("terminal-notifier"), [])
-        self.notify("--agent", "codex", transcript=transcript)
-        self.assert_notification("Codex: готово", "codex-%7")
+        self.notify(transcript_path=str(transcript), background_tasks=[])
+        self.assert_notification("Claude Code: готово", "claude-code-%7")
 
     def test_no_pane_uses_agent_group_and_activation(self) -> None:
         self.env.pop("TMUX")

@@ -147,8 +147,23 @@ class HookTests(ShellFixture):
         self.assertNotIn("@agent_report", options)
         self.assertEqual(self.stored(), [])
 
+    def test_questions_and_ordinary_tools(self) -> None:
+        for tool in ("AskUserQuestion", "request_user_input"):
+            self.hook("UserPromptSubmit")
+            self.hook("PreToolUse", tool_name=tool)
+            self.assertEqual(self.options()["@claude_state"], "waiting")
+            self.hook("PostToolUse", tool_name=tool)
+            self.assertEqual(self.options()["@claude_state"], "working")
+        before = self.options()
+        self.env["NOW"] = str(NOW + 1)
+        self.hook("PreToolUse", tool_name="Bash")
+        self.hook("PostToolUse", tool_name="Bash")
+        self.assertEqual(self.options(), before)
+
     def test_subagent_and_pending_work_do_not_publish_results(self) -> None:
+        self.hook("UserPromptSubmit")
         self.hook("Stop", agent_id="agent-1", last_assistant_message="ignored")
+        self.assertEqual(self.options()["@claude_state"], "working")
         self.assertNotIn("@agent_unseen", self.options())
         self.assertEqual(self.stored(), [])
         self.hook("Stop", background_tasks=[{"type": "subagent"}], last_assistant_message="ignored")

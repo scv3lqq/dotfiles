@@ -42,6 +42,11 @@ esac
 [ "${CLAUDE_NOTIFY_DEBUG:-0}" = "1" ] || exec 2>/dev/null
 exec >/dev/null
 
+# Headless runs (claude -p, SDK) inherit TMUX_PANE but nobody is waiting on them.
+if [ "$agent" = claude ]; then
+    [ "${CLAUDE_CODE_ENTRYPOINT:-cli}" = "cli" ] || exit 0
+fi
+
 # Keep payload data out of shell syntax. One parser emits four NUL-delimited
 # fields. Bash strings cannot contain NUL, and command substitution used to
 # strip trailing newlines. Preserve both conventions, including for jq streams.
@@ -49,17 +54,19 @@ read_fields() {
     if command -v jq >/dev/null 2>&1; then
         jq -jn '
             [inputs?] |
-            ("hook_event_name", "message", "cwd", "transcript_path") as $key |
+            (("hook_event_name", "message", "cwd") as $key |
             (.[] | .[$key]? // empty |
                 (if type == "string" then split("\u0000") | join("") else . end), "\n"),
-            "\u0000"
+            "\u0000"),
+            (if any(.[]; (.background_tasks? // []) | length > 0) then "pending" else "" end), "\u0000"
         '
     else
         python3 -c '
 import json, sys
 payload = json.load(sys.stdin)
-for key in ("hook_event_name", "message", "cwd", "transcript_path"):
+for key in ("hook_event_name", "message", "cwd"):
     print(str(payload.get(key) or "").replace("\0", ""), end="\0")
+print("pending" if payload.get("background_tasks") else "", end="\0")
 '
     fi
 }
@@ -72,61 +79,12 @@ done < <(read_fields 2>/dev/null)
 event=${fields[0]:-}
 message=${fields[1]:-}
 cwd=${fields[2]:-$PWD}
-transcript=${fields[3]:-}
 
-# Headless runs (claude -p, SDK) inherit TMUX_PANE but nobody is waiting on them.
-if [ "$agent" = claude ]; then
-    [ "${CLAUDE_CODE_ENTRYPOINT:-cli}" = "cli" ] || exit 0
+[ "$event" != "Notification" ] || exit 0
+# The task registry reflects the current turn even when the transcript lags.
+if [ "$agent" = claude ] && [ "$event" = Stop ] && [ -n "${fields[3]:-}" ]; then
+    exit 0
 fi
-
-# A turn that ends while background agents, workflows or shells are still running
-# is not the end of the work: their task-notification will start another turn.
-has_pending_tasks() {
-    [ -n "$transcript" ] && [ -f "$transcript" ] || return 1
-    python3 - "$transcript" <<'PY'
-import json, re, sys
-
-launched, finished, workflows = set(), set(), set()
-prefixes = ("Async agent launched", "Command running in background")
-with open(sys.argv[1], encoding="utf-8") as fh:
-    for line in fh:
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue
-        if rec.get("type") == "queue-operation":
-            finished.update(re.findall(r"<tool-use-id>([^<]+)</tool-use-id>", rec.get("content") or ""))
-            continue
-        content = (rec.get("message") or {}).get("content")
-        if isinstance(content, str):
-            if "<task-notification>" in content:
-                finished.update(re.findall(r"<tool-use-id>([^<]+)</tool-use-id>", content))
-            elif rec.get("type") == "user" and not rec.get("isMeta"):
-                # A new human prompt: a task that never reported back (killed, lost)
-                # must not silence the rest of the session.
-                launched.clear()
-            continue
-        for block in content or []:
-            if not isinstance(block, dict):
-                continue
-            if block.get("type") == "text":
-                finished.update(re.findall(r"<tool-use-id>([^<]+)</tool-use-id>", block.get("text", "")))
-            elif block.get("type") == "tool_use" and block.get("name") == "Workflow":
-                workflows.add(block.get("id"))
-            elif block.get("type") == "tool_result":
-                body = block.get("content")
-                if isinstance(body, list):
-                    body = " ".join(b.get("text", "") for b in body if isinstance(b, dict))
-                tid = block.get("tool_use_id")
-                if tid in workflows and not block.get("is_error"):
-                    launched.add(tid)
-                elif (body or "").lstrip().startswith(prefixes):
-                    launched.add(tid)
-sys.exit(0 if launched - finished else 1)
-PY
-}
-
-[ "$agent" = claude ] && [ "$event" = "Stop" ] && has_pending_tasks && exit 0
 
 # Shared Codex daemons inherit a pane environment that may belong to another client.
 pane_is_origin() {
@@ -186,9 +144,6 @@ pane_is_visible() {
 if [ "${CLAUDE_NOTIFY_FORCE:-0}" != "1" ] && pane_is_visible; then
     exit 0
 fi
-
-# Only end-of-turn is worth an alert; Notification events are noise.
-[ "$event" = "Notification" ] && exit 0
 
 body="${message:-Ответ готов}"
 sound="Glass"

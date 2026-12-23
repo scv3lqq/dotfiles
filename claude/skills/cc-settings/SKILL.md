@@ -68,11 +68,11 @@ file. A settings change is a dotfiles commit.
 ## Other keys
 
 - `permissions.allow|deny|ask`: `"Bash(git *)"` (prefix wildcard), `"Read"`, `"Edit(src/**)"`. Path rules use `Edit(...)` for every writing tool, `Read(...)` for reads.
-- Bash rule `*` anywhere matches any text, options included (warning "allows any option at its *"); a shell glob the command types literally takes `\*`, `\\*` in JSON (`cp dir/\\*.so dst/`). Trailing `:*` is a prefix; mid-rule `:*` is a plain wildcard.
+- Bash rule `*` anywhere matches any text, options included (warning "allows any option at its *"); a shell glob the command types literally takes `\*`, `\\*` in JSON (`cp dir/\\*.so dst/`). Prefer `Bash(git *)` over the legacy trailing `:*` prefix syntax.
 - A settings warning's exact semantics: slice the binary around its text, `python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); i=d.find(sys.argv[2].encode()); print(d[max(0,i-300):i+300].decode("utf-8","replace"))' "$(readlink -f "$(command -v claude)")" '<text>'` (0.2 s). `strings | grep -n` dumps 100+ KB minified lines; bounded `grep -o '.{0,150}x'` hangs or hits ugrep's complexity limit.
 - `env`: `{"VAR": "value"}` (strings only).
 - `skillOverrides`: `{"<skill>": "on|name-only|user-invocable-only|off"}` trims noisy bundled skills.
-- `preferredNotifChannel` (`auto|iterm2|terminal_bell|iterm2_with_bell|kitty|ghostty|notifications_disabled`): the effective value is in `~/.claude.json` (global config, `/config` → Notifications); the same key in settings.json did not override it. `claude config set` is gone: change it via `/config` or `jq` on `~/.claude.json`, then restart sessions (running ones rewrite the file from memory).
+- `preferredNotifChannel` (`auto|iterm2|terminal_bell|iterm2_with_bell|kitty|ghostty|notifications_disabled`): set it in `settings.json` or via `/config`. Older versions also stored it in `~/.claude.json`.
 - `statusLine`, `model`, `effortLevel`, `modelSettings.<model>.effortLevel`, `cleanupPeriodDays`, `attribution.commit|pr`.
 - Simple display keys (`editorMode`, `verbose`, `model`, `language`): point at `/config` instead of editing. `theme`: see Look below.
 - Full schema only when a key is not listed above: `/update-config`.

@@ -1,5 +1,4 @@
 {
-  "includeCoAuthoredBy": false,
   "model": "opus",
   "skillOverrides": {
     "update-config": "user-invocable-only"
@@ -40,13 +39,8 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Write|Edit|Bash",
+        "matcher": "^(Write|Edit)$",
         "hooks": [
-          {
-            "type": "command",
-            "command": "~/.claude/hooks/no-em-dash.sh",
-            "timeout": 5
-          },
           {
             "type": "command",
             "command": "~/.claude/hooks/skill-note-sync.sh",
@@ -102,15 +96,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ~/.claude/hooks/bash-guard.py",
-            "timeout": 10,
-            "statusMessage": "checking bash command"
-          },
-          {
-            "type": "command",
             "command": "python3 ~/.claude/hooks/git-commit-guard.py",
             "timeout": 10,
-            "statusMessage": "checking commit subject and author"
+            "statusMessage": "checking commit subject and author",
+            "if": "Bash(*git*commit*)"
           }
         ]
       },
@@ -400,8 +389,12 @@
   "skipDangerousModePermissionPrompt": true,
   "theme": "custom:ayu",
   "preferredNotifChannel": "notifications_disabled",
-  "voiceEnabled": false,
   "env": {
-    "CLAUDE_CODE_PLUGIN_DIRS": "~/dotfiles/claude/mods/ayu-theme"
+    "CLAUDE_CODE_PLUGIN_DIRS": "~/dotfiles/claude/mods/ayu-theme",
+    "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"
+  },
+  "attribution": {
+    "commit": "",
+    "pr": ""
   }
 }

@@ -38,7 +38,7 @@ tmux() {
         case "$format" in
             '#{pane_active}#{window_active}#{?session_attached,1,0}')
                 echo "${FRONT:-000}"; return ;;
-            '#{pane_pid}')
+            '#{pane_pid}'*)
                 if [ -n "${PANE_PID+x}" ]; then
                     [ -n "$PANE_PID" ] || return 1
                     echo "$PANE_PID"

@@ -98,8 +98,7 @@ for p in ~/.zshenv ~/.tmux.conf ~/.config/starship.toml \
   ~/.claude/agents/implementer.md ~/.claude/agents/plan-reviewer.md \
   ~/.claude/agents/acceptance-validator.md ~/.claude/agents/skill-dry-run.md \
   ~/.claude/hooks/notify.sh ~/.claude/hooks/pane-state.sh \
-  ~/.claude/hooks/bash-guard.py ~/.claude/hooks/git-commit-guard.py \
-  ~/.claude/hooks/no-em-dash.sh ~/.claude/hooks/skill-note-sync.sh \
+  ~/.claude/hooks/git-commit-guard.py ~/.claude/hooks/skill-note-sync.sh \
   ~/.claude/bin/settings-edit.sh ~/.claude/statusline.sh \
   ~/.claude/themes/ayu.json; do
   if [ -e "$p" ] && [ ! -L "$p" ]; then
@@ -180,6 +179,18 @@ Preview the changes first, then apply them and start a fresh session.
 python3 -B codex/setup.py
 python3 -B codex/setup.py --apply
 ```
+
+Setup links the Git commit check and tmux pane tracker into `~/.codex/hooks/`.
+On macOS it also links the Stop notification. A fresh setup writes
+`~/.codex/hooks.json` unless inline hooks already exist. Review new or moved
+entries with [`/hooks`](https://learn.chatgpt.com/docs/hooks) in a new session.
+Codex skips untrusted entries. Setup never grants trust.
+
+Existing hook configurations stay local. Setup removes recognized references
+to the retired shell and punctuation checks from a regular `hooks.json` only
+when their scripts link to this checkout. It leaves inline and symlinked
+configurations to their owners. Keep private note sync and third-party
+registrations out of the shared Codex defaults.
 
 Setup links personal skills into `~/.agents/skills/` and installs the Ayu
 syntax theme. Shared skills come from `claude/skills/`. A matching adapter
@@ -311,9 +322,9 @@ Run [`just check`](#verifying-config-changes) before committing.
    `git -C ~/dotfiles config user.email <you>` or skips signing by not having
    `~/.ssh/id_ed25519.pub`. The owner switches the remote to SSH to push:
    `git -C ~/dotfiles remote set-url origin git@github.com:scv3lqq/dotfiles.git`.
-7. Optional, macOS: Claude Code is not installed by the script. If you use it,
-   it picks up the Stop hook; restart it after `install.sh` (it may rewrite
-   `~/.claude.json` from memory).
+7. If you use Claude Code on macOS, restart it after `install.sh`. The linked
+   settings enable the Stop alert and [reset the working directory](https://code.claude.com/docs/en/tools-reference#what-persists-between-commands)
+   after each shell command. Use `cd dir && command` within one call.
 
 ## What gets installed
 
@@ -334,8 +345,8 @@ Formulae:
 - `yarn`: markdown-preview.nvim build (`:MarkdownPreview`).
 - `lazygit`, `lazydocker`: `<leader>gg` in Neovim, `lzd`.
 - `topgrade`: daily updates (see [Updating](#updating)).
-- `terminal-notifier`: the Claude Code Stop hook alert.
-- `jq`: `install.sh` edits the Claude Code settings with it.
+- `terminal-notifier` sends the Claude Code and Codex Stop alerts.
+- `jq` reads hook payloads and local settings.
 - `gh`: uploads the commit signing key.
 
 Casks: `ghostty`, `karabiner-elements`, `font-jetbrains-mono-nerd-font`,
@@ -402,7 +413,8 @@ available on servers, and the markdown-preview.nvim build error on the first
 | `zen/user.js`, `zen/chrome/userChrome.css` | Zen profile | macOS only; terminal look in the Ayu palette, linked into the profile named by `installs.ini`; check it headless with `zen/preview.py` + `zen/checks.jq` |
 | `claude/CLAUDE.md`, `claude/settings.json` | `~/.claude/` | macOS only; global Claude Code instructions and settings; the personal part of the instructions is imported from `~/.claude/private/CLAUDE.md`, which stays outside the repo |
 | `claude/skills/*/` | `~/.claude/skills/` | one directory link per skill, `/feature` among them; `mac-*` skills on macOS only |
-| `claude/agents/*.md`, `claude/hooks/*`, `claude/bin/*`, `claude/statusline.sh`, `claude/themes/ayu.json` | `~/.claude/` | one link per file: the `/feature` agents, the hooks `settings.json` wires (Stop alert, picker state, guards), `settings-edit.sh`, the status line and color theme |
+| `claude/agents/*.md`, `claude/hooks/*`, `claude/bin/*`, `claude/statusline.sh`, `claude/themes/ayu.json` | `~/.claude/` | individual links for agents, Stop alert, picker state, Git check, skill index reminder, helpers, status line and theme |
+| `claude/hooks/` | `~/.codex/hooks/` | shared Git check, pane state and macOS alert, linked by `codex/setup.py` |
 | `claude/mods/ayu-theme/` | | Claude Code mod: Ayu colors for the desktop app, loaded in every session via `env.CLAUDE_CODE_PLUGIN_DIRS` in `settings.json`, not linked |
 | `.githooks/pre-commit` | | refuses staged lines that match `~/.claude/private/denylist`; `install.sh` sets `core.hooksPath` |
 | `.claude/skills/` | | shared project skill sources: `setup-dotfiles`, `docs-sync`, `readme-screenshots` |

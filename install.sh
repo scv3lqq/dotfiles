@@ -404,6 +404,12 @@ for src in "$DOTFILES"/claude/skills/*/; do
   ln -sfn "$src" "$dst"
 done
 ln -sf "$DOTFILES"/claude/agents/*.md ~/.claude/agents/
+for name in bash-guard.py no-em-dash.sh; do
+  link="$HOME/.claude/hooks/$name"
+  if [[ -L "$link" && "$(readlink "$link")" == "$DOTFILES/claude/hooks/$name" ]]; then
+    unlink "$link"
+  fi
+done
 ln -sf "$DOTFILES"/claude/hooks/*.sh "$DOTFILES"/claude/hooks/*.py ~/.claude/hooks/
 ln -sf "$DOTFILES"/claude/bin/* ~/.claude/bin/
 ln -sf "$DOTFILES/claude/statusline.sh" ~/.claude/statusline.sh
@@ -423,15 +429,7 @@ if [[ "$OS" == "Darwin" ]]; then
     ln -sf "$DOTFILES/claude/$f" "$HOME/.claude/$f"
   done
 
-  # The Stop hook is the only alert source: the built-in channel and gopass
-  # alerts are turned off, Ghostty drops terminal OSC notifications.
-  # A global config key: the same key in settings.json does not override it
-  [[ -f ~/.claude.json ]] || echo '{}' > ~/.claude.json
-  if ! jq -e '.preferredNotifChannel == "notifications_disabled"' ~/.claude.json >/dev/null; then
-    tmp="$(mktemp)"
-    jq '.preferredNotifChannel = "notifications_disabled"' ~/.claude.json > "$tmp" && mv "$tmp" ~/.claude.json
-  fi
-
+  # settings.json disables built-in notifications in favor of the Stop hook.
   # Without an existing config gopass would start its interactive setup
   if command -v gopass &>/dev/null && [[ -f ~/.config/gopass/config ]]; then
     gopass config core.notifications false >/dev/null

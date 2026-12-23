@@ -1,20 +1,8 @@
 #!/usr/bin/env python3
-"""PreToolUse hook (Bash): guard `git commit` before it runs.
+"""Check literal Git commit subjects and local identities before a Bash call."""
 
-1. Subject line over 72 chars (Conventional Commits, ~/.claude/CLAUDE.md).
-2. Placeholder author identity: a repo-local `user.email` (e.g. `your@email.com`)
-   silently overrides the global one, and the bad address is only visible after
-   the commits are pushed. Fixing it afterwards costs a history rewrite.
-
-Only the FIRST -m / --message= after each `git commit` is the subject (later ones are body
-paragraphs). Heredoc / -F shapes and unbalanced quotes are left alone.
-"""
 import json
-import shlex
-import subprocess
 import sys
-
-LIMIT = 72
 
 PLACEHOLDER_EMAILS = {
     "your@email.com",
@@ -29,101 +17,100 @@ PLACEHOLDER_EMAILS = {
 PLACEHOLDER_NAMES = {"your name", "yourname", "firstname lastname", "changeme"}
 
 
-def subjects(command: str) -> list[str]:
-    try:
-        tokens = shlex.split(command, posix=True)
-    except ValueError:
-        return []
-    found: list[str] = []
-    armed = False
-    for i, tok in enumerate(tokens):
-        if tok == "git" and i + 1 < len(tokens) and tokens[i + 1] == "commit":
-            armed = True
-            continue
-        if not armed:
-            continue
-        if tok == "-m" and i + 1 < len(tokens):
-            found.append(tokens[i + 1])
-            armed = False
-        elif tok.startswith("--message="):
-            found.append(tok[len("--message="):])
-            armed = False
-        elif tok in ("&&", "||", ";", "|"):
-            armed = False
-    return found
+def identity_problem(cwd: str) -> str | None:
+    import subprocess
 
-
-def git_config(cwd: str, key: str) -> str | None:
     try:
-        run = subprocess.run(
-            ["git", "-C", cwd, "config", "--get", key],
+        result = subprocess.run(
+            ["git", "-C", cwd, "config", "--null", "--get-regexp", r"^user\.(name|email)$"],
+            check=False,
             capture_output=True,
             text=True,
             timeout=5,
         )
-    except Exception:
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
         return None
-    return run.stdout.strip()
-
-
-def identity_problem(cwd: str) -> str | None:
-    if not cwd:
-        return None
-    email = git_config(cwd, "user.email")
-    if email is None:
-        return None
-    name = git_config(cwd, "user.name") or ""
-    if email.lower() in PLACEHOLDER_EMAILS or (email and "@" not in email):
-        return (
-            f"author email is the placeholder {email!r}. Set the real one before committing: "
-            f"`git config user.email <address>` (repo-local config overrides ~/.gitconfig; "
-            f"check with `git config --show-origin --get-all user.email`)."
-        )
-    if name.lower() in PLACEHOLDER_NAMES:
-        return (
-            f"author name is the placeholder {name!r}. Set the real one: "
-            f"`git config user.name '<Name>'`."
-        )
+    # Git emits all matching values in precedence order.
+    values = {}
+    for item in result.stdout.split("\0"):
+        key, _, value = item.partition("\n")
+        values[key] = value.strip().lower()
+    email = values.get("user.email", "")
+    if email in PLACEHOLDER_EMAILS or (email and "@" not in email):
+        return "Check git config user.email in the target repository. It looks like a placeholder."
+    if values.get("user.name") in PLACEHOLDER_NAMES:
+        return "Check git config user.name in the target repository. It looks like a placeholder."
     return None
 
 
-def deny(reason: str) -> None:
-    print(
-        json.dumps(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": reason,
-                }
-            }
-        )
-    )
+def subject(args: list[str]) -> str:
+    for index, arg in enumerate(args):
+        if arg in ("--", "&&", "||", ";", "|", "\n"):
+            break
+        if arg.startswith("--message="):
+            return arg.partition("=")[2]
+        if arg in ("-m", "-am", "--message") and index + 1 < len(args):
+            return args[index + 1]
+    return ""
 
 
-def main() -> None:
+def problem(command: str, cwd: str) -> str | None:
+    # Keep ordinary commands cheap. Only inspect literal arguments, never evaluate shell input.
+    if "git" not in command or "commit" not in command:
+        return None
+    import os
+    import shlex
+
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
     try:
-        data = json.load(sys.stdin)
-    except Exception:
-        return
-    command = (data.get("tool_input") or {}).get("command") or ""
-    if "git commit" not in command:
-        return
+        words = list(lexer)
+    except ValueError:
+        # A heredoc may contain unmatched quotes. Still check the repository identity.
+        return identity_problem(cwd) if "git commit" in command else None
 
-    for subject in subjects(command):
-        first_line = subject.splitlines()[0] if subject else ""
-        if len(first_line) > LIMIT:
-            deny(
-                f"commit subject is {len(first_line)} chars, limit is {LIMIT} "
-                f"(Conventional Commits, ~/.claude/CLAUDE.md): shorten it. Nothing ran, re-run the whole "
-                f"command (git add included). Subject: {first_line!r}"
-            )
-            return
-
-    problem = identity_problem(data.get("cwd") or "")
-    if problem:
-        deny(f"commit blocked: {problem} Nothing ran, re-run the whole command afterwards.")
+    for i, word in enumerate(words):
+        if (
+            word == "cd"
+            and i + 1 < len(words)
+            and (i == 0 or words[i - 1] in ("(", "&&", ";", "\n"))
+        ):
+            cwd = os.path.join(cwd, os.path.expanduser(words[i + 1]))
+        if word != "git":
+            continue
+        target = cwd
+        j = i + 1
+        while j + 1 < len(words) and words[j] == "-C":
+            target = os.path.join(target, os.path.expanduser(words[j + 1]))
+            j += 2
+        if j >= len(words) or words[j] != "commit":
+            continue
+        first = subject(words[j + 1 :]).partition("\n")[0]
+        if len(first) > 72:
+            return f"Commit subject is {len(first)} characters. Shorten it to 72 or fewer."
+        issue = identity_problem(target)
+        if issue:
+            return issue
+    return None
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        sys.exit(0)
+    command = (data.get("tool_input") or {}).get("command") or ""
+    reason = problem(command, data.get("cwd") or ".")
+    if reason:
+        print(
+            json.dumps(
+                {
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": reason,
+                    }
+                }
+            )
+        )

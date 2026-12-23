@@ -122,6 +122,9 @@ def agent_registry_config(original: bytes, registrations: tuple[tuple[str, str, 
 def desired_links(home: Path, repo: Path, system: str) -> list[Link]:
     theme = f"themes/{THEME}.tmTheme"
     links = [Link(repo / "codex" / theme, home / ".codex" / theme)]
+    for script in ("git-commit-guard.py", "pane-state.sh", "notify.sh"):
+        if script != "notify.sh" or system == "Darwin":
+            links.append(Link(repo / "claude/hooks" / script, home / ".codex/hooks" / script))
     skills = repo / "claude/skills"
     if not skills.is_dir():
         raise SetupError("The repository has no claude/skills directory")
@@ -145,7 +148,7 @@ def is_correct_link(link: Link) -> bool:
     return link.destination.is_symlink() and link.destination.resolve() == link.source.resolve()
 
 
-def migrate_role_links(links: list[Link]) -> None:
+def remove_managed_links(links: list[Link]) -> None:
     """Remove exact managed links and restore them on failure."""
     managed = [link for link in links if is_correct_link(link)]
     if not managed:
@@ -155,14 +158,14 @@ def migrate_role_links(links: list[Link]) -> None:
         info = link.destination.lstat()
         target = link.destination.readlink()
         if (link.destination.parent / target).resolve() != link.source.resolve():
-            raise SetupError(f'role link changed during setup: {link.destination}')
+            raise SetupError(f'link changed during setup: {link.destination}')
         snapshots.append((link, info, target))
     removed: list[tuple[Link, Path]] = []
     try:
         for link, info, target in snapshots:
             current = link.destination.lstat()
             if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino) or link.destination.readlink() != target:
-                raise SetupError(f'role link changed during setup: {link.destination}')
+                raise SetupError(f'link changed during setup: {link.destination}')
             link.destination.unlink()
             removed.append((link, target))
     except (OSError, SetupError):
@@ -181,7 +184,7 @@ def write_config(config: Path, path: Path, original: bytes | None, content: byte
         # A running client may have saved settings while we inspected the links.
         current = path.read_bytes() if path.exists() else None
         if config.resolve() != path or current != original:
-            raise SetupError("config.toml changed during setup")
+            raise SetupError(f"{config.name} changed during setup")
         mode = stat.S_IMODE(path.stat().st_mode) if original is not None else 0o600
         os.chmod(temporary, mode)
         os.replace(temporary, path)
@@ -200,6 +203,54 @@ def update_adapter(link: Link, shared: Path) -> None:
         os.replace(replacement, link.destination)
 
 
+def hook_config(original: bytes | None, system: str, retired: list[Link]) -> bytes:
+    """Seed new installations. Existing files belong to the user and plugin managers."""
+    if original is None:
+        pane = {"type": "command", "command": '"$HOME/.codex/hooks/pane-state.sh"', "timeout": 5}
+        events = ("SessionStart", "SessionEnd", "UserPromptSubmit", "PermissionRequest",
+                  "PreToolUse", "PostToolUse", "Stop")
+        hooks: dict[str, list[dict[str, object]]] = {event: [{"hooks": [pane]}] for event in events}
+        hooks["PreToolUse"].insert(0, {"matcher": "^Bash$", "hooks": [{
+            "type": "command", "command": 'python3 "$HOME/.codex/hooks/git-commit-guard.py"',
+            "timeout": 10,
+        }]})
+        if system == "Darwin":
+            hooks["Stop"].append({"hooks": [{
+                "type": "command", "command": '"$HOME/.codex/hooks/notify.sh"', "timeout": 10,
+            }]})
+        document = {"hooks": hooks}
+    else:
+        commands: set[str] = set()
+        for link in retired:
+            if is_correct_link(link):
+                prefix = "python3 " if link.source.suffix == ".py" else ""
+                commands.update(prefix + path for path in (
+                    f"'{link.destination}'", f"~/.codex/hooks/{link.destination.name}",
+                    f'"$HOME/.codex/hooks/{link.destination.name}"',
+                ))
+        if not commands:
+            return original
+        try:
+            document = json.loads(original)
+        except (ValueError, UnicodeError) as error:
+            raise SetupError("Invalid hooks.json") from error
+        changed = False
+        for event in ("PreToolUse", "PostToolUse"):
+            groups = document.get("hooks", {}).get(event, [])
+            for group in groups.copy():
+                handlers = group["hooks"]
+                kept = [h for h in handlers if h.get("command") not in commands]
+                if kept != handlers:
+                    changed = True
+                    if kept:
+                        group["hooks"] = kept
+                    else:
+                        groups.remove(group)
+        if not changed:
+            return original
+    return (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode()
+
+
 def configure(home: Path, *, apply: bool = False, repo_root: Path | None = None,
               system: str | None = None) -> None:
     home = home.expanduser().resolve()
@@ -210,7 +261,19 @@ def configure(home: Path, *, apply: bool = False, repo_root: Path | None = None,
         raise SetupError("config.toml must be a regular file or a file symlink")
     original = config_target.read_bytes() if config_target.exists() else None
     updated = config_defaults(original or b"")
-    links = desired_links(home, repo, system or platform.system())
+    system = system or platform.system()
+    links = desired_links(home, repo, system)
+    hooks = home / ".codex/hooks.json"
+    retired = [Link(repo / "claude/hooks" / name, home / ".codex/hooks" / name)
+               for name in ("bash-guard.py", "no-em-dash.sh")]
+    previous_hooks = None
+    inline = tomllib.loads(updated.decode()).get("hooks", {}).keys() - {"state"}
+    if hooks.is_symlink() or inline:
+        retired = []
+        new_hooks = None
+    else:
+        previous_hooks = hooks.read_bytes() if hooks.exists() else None
+        new_hooks = hook_config(previous_hooks, system, retired)
     # Roles are registered in config.toml. Old managed symlinks are removal
     # candidates only and must never enter the installation list.
     role_links = [Link(repo / f"codex/agents/{role}.toml", home / f".codex/agents/{role}.toml")
@@ -248,13 +311,16 @@ def configure(home: Path, *, apply: bool = False, repo_root: Path | None = None,
         elif (link.source.parent == repo / "codex/skills" and shared.is_dir()
               and is_correct_link(Link(shared, link.destination))):
             adapters.append((link, shared))
+        elif link.destination.parent == hooks.parent / "hooks" and previous_hooks is None and new_hooks:
+            raise SetupError(f"Cannot register unmanaged hook: {link.destination.name}")
         else:
             print(f"Skipping existing destination: {link.destination}")
     change_config = original != updated
     label = "Apply" if apply else "Preview"
-    removals = sum(is_correct_link(link) for link in role_links)
+    removals = sum(is_correct_link(link) for link in role_links + retired)
     print(f"{label}: {len(ready)} links, {len(adapters)} adapter upgrades, "
-          f"{removals} managed role links to remove, "
+          f"{removals} managed links to remove, "
+          f"hooks {'update (review /hooks)' if previous_hooks != new_hooks else 'unchanged'}, "
           f"guidance {'update' if install_guidance else 'unchanged'}, "
           f"config {'update' if change_config else 'unchanged'}")
     if not apply:
@@ -269,7 +335,9 @@ def configure(home: Path, *, apply: bool = False, repo_root: Path | None = None,
     for link in ready:
         link.destination.parent.mkdir(parents=True, exist_ok=True)
         link.destination.symlink_to(link.source, target_is_directory=link.source.is_dir())
-    migrate_role_links(role_links)
+    if new_hooks is not None and new_hooks != previous_hooks:
+        write_config(hooks, hooks, previous_hooks, new_hooks)
+    remove_managed_links(role_links + retired)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

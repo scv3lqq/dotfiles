@@ -130,8 +130,8 @@ file set, say so in the Workflow block.
 When tasks transcribe prose that agents will follow (skills, agent definitions, commands
 they are told to run), send the plan to @skill-dry-run (its PLAN input) before phase 3 and fold its findings
 in: found after implementation, each one costs a full iteration (2026-10-22: five
-iterations on one mutation-check paragraph). A NEW skill also needs its line in the vault
-skills index before an agent writes it: the `skill-note-sync` hook blocks the write otherwise.
+iterations on one mutation-check paragraph). For a new skill, check the vault skills index after writing it.
+The `skill-note-sync` hook reminds you about missing entries after Write or Edit.
 
 Runnable blocks in the plan (a fixture suite) are fenced `bash`; steps that change live state
 (settings writes, links, installs) are fenced `sh`, so an agent extracting "the bash block"

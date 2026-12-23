@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import stat
 import tempfile
 import tomllib
@@ -38,6 +39,8 @@ class SetupTests(unittest.TestCase):
         self.config = self.home / ".codex/config.toml"
         write(self.repo / "codex/AGENTS.md", "Fixture guidance\n")
         write(self.repo / "codex/themes/ayu-claude.tmTheme", "Fixture theme\n")
+        for hook in ("git-commit-guard.py", "pane-state.sh", "notify.sh"):
+            write(self.repo / "claude/hooks" / hook, "fixture\n")
         for role in ROLES:
             write(self.repo / f"codex/agents/{role}.toml", f'name = "{role}"\ndescription = "Fixture {role}"\n')
         for skill in SKILLS:
@@ -149,6 +152,65 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(self.home.exists())
         self.assertIn("Preview", output)
 
+    def test_fresh_hooks_use_only_shared_handlers(self) -> None:
+        self.configure()
+        root = self.home / ".codex"
+        hooks = json.loads((root / "hooks.json").read_bytes())["hooks"]
+        for event in ("PreToolUse", "PostToolUse", "PermissionRequest", "UserPromptSubmit",
+                      "SessionStart", "SessionEnd", "Stop"):
+            self.assertIn("pane-state.sh", str(hooks[event]))
+        self.assertIn("notify.sh", str(hooks["Stop"]))
+        self.assertIn("git-commit-guard.py", str(hooks["PreToolUse"]))
+        self.assertNotIn("bash-guard", str(hooks))
+        for script in (self.repo / "claude/hooks").iterdir():
+            self.assertEqual((root / "hooks" / script.name).resolve(), script)
+        self.assertNotIn("trusted_hash", self.config.read_text())
+
+    def test_migrate_only_retired_dotfiles_hooks(self) -> None:
+        root = self.home / ".codex"
+        scripts = root / "hooks"
+        scripts.mkdir(parents=True)
+        for name in ("bash-guard.py", "no-em-dash.sh"):
+            (scripts / name).symlink_to(self.repo / "claude/hooks" / name)
+        local = {"type": "command", "command": "python3 /local/bash-guard.py"}
+        old = {"type": "command", "command": f"python3 '{scripts}/bash-guard.py'"}
+        document = {"hooks": {
+            "PreToolUse": [{"matcher": "Bash", "hooks": [old, local]}],
+            "PostToolUse": [{"hooks": [{"type": "command", "command": f"'{scripts}/no-em-dash.sh'"}]}],
+            "Stop": [{"hooks": [local]}],
+        }}
+        write(root / "hooks.json", json.dumps(document))
+        before = snapshot(self.home)
+        self.configure(apply=False)
+        self.assertEqual(before, snapshot(self.home))
+        self.configure()
+        document["hooks"]["PreToolUse"][0]["hooks"] = [local]
+        document["hooks"]["PostToolUse"] = []
+        self.assertEqual(json.loads((root / "hooks.json").read_bytes()), document)
+        self.assertFalse((scripts / "bash-guard.py").is_symlink())
+        before = snapshot(self.home)
+        self.configure()
+        self.assertEqual(before, snapshot(self.home))
+
+    def test_preserve_local_hook_sources(self) -> None:
+        write(self.config, '[[hooks.Stop]]\nhooks = []\n')
+        self.configure()
+        hooks = self.home / ".codex/hooks.json"
+        self.assertFalse(hooks.exists())
+        external = self.home / "other.json"
+        write(external, '{"hooks": {}}\n')
+        hooks.symlink_to(external)
+        self.configure()
+        self.assertEqual(hooks.readlink(), external)
+        self.assertEqual(external.read_text(), '{"hooks": {}}\n')
+
+    def test_setup_does_not_register_an_unmanaged_script(self) -> None:
+        write(self.home / ".codex/hooks/git-commit-guard.py", "local script")
+        before = snapshot(self.home)
+        with self.assertRaisesRegex(codex_setup.SetupError, "git-commit-guard"):
+            self.configure()
+        self.assertEqual(snapshot(self.home), before)
+
     def test_managed_roles_use_only_registry_after_repeated_setup(self) -> None:
         self.configure()
         self.configure()
@@ -174,7 +236,7 @@ class SetupTests(unittest.TestCase):
             mock.patch.object(Path, "unlink", fail_second),
             self.assertRaisesRegex(OSError, "fixture unlink failure"),
         ):
-            codex_setup.migrate_role_links(links)
+            codex_setup.remove_managed_links(links)
         self.assertTrue(all(codex_setup.is_correct_link(link) for link in links))
         self.assertEqual(self.backups(), [])
 
@@ -197,7 +259,7 @@ class SetupTests(unittest.TestCase):
             mock.patch.object(codex_setup, 'is_correct_link', side_effect=replace_after_check),
             self.assertRaises(codex_setup.SetupError),
         ):
-            codex_setup.migrate_role_links([codex_setup.Link(source, destination)])
+            codex_setup.remove_managed_links([codex_setup.Link(source, destination)])
         self.assertEqual(destination.readlink(), unrelated)
         self.assertEqual(unrelated.read_text(), 'user data')
 
@@ -228,7 +290,7 @@ class SetupTests(unittest.TestCase):
         write(self.home / '.codex/agents/skill-dry-run.toml', 'foreign')
         before = snapshot(self.home)
         output = self.configure(apply=False)
-        self.assertIn('2 managed role links to remove', output)
+        self.assertIn('2 managed links to remove', output)
         self.assertEqual(before, snapshot(self.home))
 
     def test_first_run_installs_exact_sources_and_private_config(self) -> None:
@@ -485,6 +547,8 @@ class SetupTests(unittest.TestCase):
 
     def test_linux_excludes_only_mac_skills(self) -> None:
         self.configure(system="Linux")
+        self.assertNotIn("notify.sh", (self.home / ".codex/hooks.json").read_text())
+        self.assertFalse((self.home / ".codex/hooks/notify.sh").is_symlink())
         names = {path.name for path in (self.home / ".agents/skills").iterdir()}
         self.assertEqual(len(names), 20)
         self.assertEqual(names, set(SKILLS) - {"mac-audit", "mac-space"})

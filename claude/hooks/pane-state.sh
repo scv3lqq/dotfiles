@@ -1,5 +1,5 @@
 #!/bin/bash
-# Claude Code hook: mirrors the turn state of the session in this tmux pane into
+# Claude Code and Codex hook: mirrors the turn state of the session in this tmux pane into
 # pane options for the `prefix + s` picker (tmux/session-picker.sh):
 #   @claude_state       working (mid-turn), waiting (blocked on the user:
 #                       permission prompt or question), agents (turn over,
@@ -33,9 +33,35 @@ command -v jq >/dev/null 2>&1 && command -v tmux >/dev/null 2>&1 || exit 0
 exec >/dev/null 2>&1
 
 pane=$TMUX_PANE
-# The shared Codex app-server daemon keeps the TMUX_PANE of the pane that
-# started it: only a process below the pane's own process speaks for it
-origin=$(tmux display -p -t "$pane" '#{pane_pid}') || exit 0
+# Only retain report text on completion. Tool results can be very large.
+fields=$(jq -r '
+  .hook_event_name // "", .notification_type // .tool_name // .source // .reason // "",
+  .agent_id // "",
+  ([.background_tasks[]? | select(.type == "subagent" or .type == "workflow")] | length),
+  (if .hook_event_name == "Stop" or .hook_event_name == "StopFailure"
+   then [(.error // empty | tostring), (.last_assistant_message // empty)] | join("\n\n") | @json
+   else "" end)') || exit 0
+{ read -r event; read -r kind; read -r agent; read -r bg; IFS= read -r report; } <<EOF
+$fields
+EOF
+me=${agent:-main}
+case "$event" in Stop | StopFailure) [ -z "$agent" ] || exit 0 ;; esac
+state=$(tmux display -p -t "$pane" '#{pane_pid}:#{@claude_state}:#{@claude_wait_agent}:#{@claude_wait_from}:#{@claude_agents}') || exit 0
+IFS=: read -r origin cur waiter from inflight <<EOF
+$state
+EOF
+# Most tool events leave a working pane unchanged. Skip the process walk and clock.
+case "$event" in
+  PreToolUse)
+    case "$kind" in
+      AskUserQuestion | request_user_input) event=PermissionRequest ;;
+      *) [ -z "$agent" ] && [ "$cur" != working ] && [ "$cur" != waiting ] || exit 0 ;;
+    esac ;;
+  PostToolUse | PostToolUseFailure)
+    [ "$cur" = waiting ] && [ "$me" = "${waiter:-main}" ] || exit 0 ;;
+esac
+
+# A shared daemon can inherit the wrong pane. Verify ancestry before every write.
 case "$origin" in '' | *[!0-9]*) exit 0 ;; esac
 [ "$origin" -gt 1 ] || exit 0
 pid=$PPID
@@ -48,20 +74,6 @@ while [ "$pid" != "$origin" ]; do
   steps=$((steps + 1))
 done
 now=$(date +%s)
-payload=$(cat) || exit 0
-# kind: notification type, tool name, SessionStart source or SessionEnd reason.
-# Background shells and monitors outlive any work (dev servers), so only
-# subagents and workflows keep a finished turn listed
-fields=$(printf '%s' "$payload" | jq -r '.hook_event_name // "", .notification_type // .tool_name // .source // .reason // "", .agent_id // "",
-  ([.background_tasks[]? | select(.type == "subagent" or .type == "workflow")] | length)') || exit 0
-{ read -r event; read -r kind; read -r agent; read -r bg; } <<EOF
-$fields
-EOF
-me=${agent:-main}
-state=$(tmux display -p -t "$pane" '#{@claude_state}:#{@claude_wait_agent}:#{@claude_wait_from}:#{@claude_agents}') || exit 0
-IFS=: read -r cur waiter from inflight <<EOF
-$state
-EOF
 # A turn or its background agents still run
 case "$cur" in working | waiting | agents) active=1 ;; *) active= ;; esac
 
@@ -77,7 +89,7 @@ clear_state() {
 
 # Turn over and nothing of it runs: the picker lists it as finished since $1
 finish() {
-  tmux set -p -t "$pane" @claude_state done \; set -p -t "$pane" @claude_since "$1" \; \
+  tmux set -p -t "$pane" @claude_state "done" \; set -p -t "$pane" @claude_since "$1" \; \
     set -pu -t "$pane" @claude_wait_agent \; set -pu -t "$pane" @claude_wait_from \; \
     set -pu -t "$pane" @claude_agents
 }
@@ -110,9 +122,7 @@ record_result() {
   umask 077
   if mkdir -p "$dir"; then
     file="$dir/${pane#%}-$now.txt"
-    printf '%s' "$payload" |
-      jq -j '[(.error // empty | tostring), (.last_assistant_message // empty)] | join("\n\n")' |
-      head -c 65536 >"$file"
+    jq -j . <<< "$report" | head -c 65536 >"$file"
     if [ -s "$file" ]; then
       tmux set -p -t "$pane" @agent_report "$file"
       [ -z "$old" ] || [ "$old" = "$file" ] || rm -f "$old"
@@ -138,24 +148,14 @@ case "$event" in
     [ -n "$agent" ] || clear_result ;;
   PermissionRequest) wait_on_user ;;
   PreToolUse)
-    if [ "$kind" = AskUserQuestion ]; then
-      wait_on_user
-    # A main-agent tool call while idle, finished or only background agents
-    # run: a turn that began without a prompt
-    elif [ -z "$agent" ] && [ "$cur" != working ] && [ "$cur" != waiting ]; then
-      tmux set -p -t "$pane" @claude_state working \; set -p -t "$pane" @claude_since "$now"
-    fi ;;
+    tmux set -p -t "$pane" @claude_state working \; set -p -t "$pane" @claude_since "$now" ;;
   PostToolUse | PostToolUseFailure)
-    # Another agent's tool finishing does not answer the pending prompt. A
-    # background agent answered after main's turn ended runs on as agents
-    if [ "$cur" = waiting ] && [ "$me" = "${waiter:-main}" ]; then
-      next=working
-      if [ "$me" != main ]; then
-        case "$from" in agents | done | none) next=agents ;; esac
-      fi
-      tmux set -p -t "$pane" @claude_state "$next" \; set -pu -t "$pane" @claude_wait_agent \; \
-        set -pu -t "$pane" @claude_wait_from
-    fi ;;
+    next=working
+    if [ "$me" != main ]; then
+      case "$from" in agents | done | none) next=agents ;; esac
+    fi
+    tmux set -p -t "$pane" @claude_state "$next" \; set -pu -t "$pane" @claude_wait_agent \; \
+      set -pu -t "$pane" @claude_wait_from ;;
   Notification)
     case "$kind" in
       # Sent 60 s after main's turn ended, never while background agents run:
@@ -168,15 +168,10 @@ case "$event" in
     # Every hand-back or kill of a background agent starts a turn whose Stop
     # reports the agents still in flight
     if [ "${bg:-0}" -gt 0 ]; then await_agents "$bg"
-    else
-      finish "$now"
-      [ -n "$agent" ] || record_result
-    fi ;;
+    else finish "$now"; record_result; fi ;;
   StopFailure)
-    # Subagents and summary forks report their own API errors here (agent_id
-    # set). Main's payload has no background_tasks: the last Stop's count stands in
-    if [ -n "$agent" ]; then :
-    elif [ "${inflight:-0}" -gt 0 ]; then await_agents "$inflight"
+    # StopFailure has no background_tasks. Use the last Stop count.
+    if [ "${inflight:-0}" -gt 0 ]; then await_agents "$inflight"
     else finish "$now"; record_result 1; fi ;;
   SessionStart | SessionEnd)
     case "$kind" in

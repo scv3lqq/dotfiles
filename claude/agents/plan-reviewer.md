@@ -65,7 +65,7 @@ directory of its own; parallel reviewers share the scratchpad, so no fixed names
 command needs (`.venv`): `ln -s <repo>/.venv <dir>/.venv` only when no `*.pth` in its
 site-packages names the repo path (else the copy would import the repo's code); otherwise
 recreate it in `<dir>`. Baseline first: the unmutated copy must exit 0, else no mutation counts.
-Then one fresh copy per mutation, applied with (`sed -i` is blocked, you have no Edit):
+Then use one fresh copy per mutation and a count-checked replacement:
 `python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); t=p.read_text(); n=t.count(sys.argv[2]); n == 1 or sys.exit(f"old text found {n} times"); p.write_text(t.replace(sys.argv[2], sys.argv[3]))' <dir>/<file> <old> <new>`
 (tabs and quotes in <old> as zsh `$'...'`; a non-zero exit means pick a longer span).
 A mutation is caught only when the copy builds and the output names a failed test.

@@ -23,8 +23,7 @@ real side effects (pushes, sends, commits, writes to the vault, the quiz or revi
 1. Read every CHANGED file fully; DATA and CONSUMERS only where a check needs them (grep big files).
    With PLAN: read the plan and each file it edits, judge those files as the plan would leave them, run only what exists.
 2. Run RUN as given, then edge inputs: missing or empty directories, a date far ahead or across a
-   year boundary, a malformed input file (YAML with backticks or `: ` in values). Shell: zsh,
-   absolute paths, no persistent directory changes (use a tool workdir or `(cd dir && cmd)`).
+   year boundary, a malformed input file (YAML with backticks or `: ` in values). Use the scratch directory for probes.
 3. Simulate the skill's first reply on today's real state, following its instructions literally.
    Every place you had to guess or break one of its rules is a finding.
 4. Hunt: output that disagrees with the data; steps the executor can't perform (a field nobody
