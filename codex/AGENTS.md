@@ -8,7 +8,8 @@
 - Follow project conventions. Consult `$engineering-defaults` for Go, Python, data engineering and architecture diagrams.
 - Start behavior changes with a focused failing test. Run relevant checks and say what remains unverified.
 - Preserve unrelated edits. Resolve managed symlinks and edit their source.
-- Commit and push each need explicit authorization. A single request can cover both. A push request alone covers existing commits only.
+- Automatically commit only your changes once the task is complete and checks pass, unless the user says otherwise.
+- Push only on explicit request. A push request alone covers existing commits only.
 - Before committing, check Git status and run `just check` or the project equivalent. Stage specific paths and preserve signing.
 - Use Conventional Commits with an imperative subject of at most 72 characters and no AI attribution. Check CI when present.
 - Rewrite history or force-push only on explicit request. Keep secrets, private URLs, personal paths and transcript excerpts out of public artifacts.
