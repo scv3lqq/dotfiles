@@ -3,6 +3,7 @@ return {
         "nvim-lualine/lualine.nvim",
         dependencies = { "nvim-tree/nvim-web-devicons" },
         opts = {
+            extensions = { "neo-tree" },
             options = {
                 theme = "gruvbox-material",
                 component_separators = { left = "", right = "" },
